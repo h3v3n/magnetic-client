@@ -1,0 +1,38 @@
+{
+	"schemaVersion": 1,
+	"id": "magnetic-client",
+	"version": "${version}",
+	"name": "Magnetic Client",
+	"description": "Magnetic Reworked Client for Minecraft 26.1.2 & 26.3 (Fabric).",
+	"authors": [
+		"Magnetic Team"
+	],
+	"contact": {
+		"homepage": "https://fabricmc.net/",
+		"sources": "https://github.com/FabricMC/fabric-example-mod"
+	},
+	"license": "CC0-1.0",
+	"icon": "assets/modid/icon.png",
+	"environment": "*",
+	"entrypoints": {
+		"main": [
+			"com.example.ExampleMod"
+		],
+		"client": [
+			"com.example.client.ExampleModClient"
+		]
+	},
+	"mixins": [
+		"modid.mixins.json",
+		{
+			"config": "modid.client.mixins.json",
+			"environment": "client"
+		}
+	],
+	"depends": {
+		"fabricloader": ">=0.20.1",
+		"minecraft": ["26.1.2", "26.3"],
+		"java": ">=25",
+		"fabric-api": "*"
+	}
+}

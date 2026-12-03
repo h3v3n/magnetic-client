@@ -1,0 +1,45 @@
+package com.example.client.mixin;
+
+import com.example.client.render.MagneticBlurRenderer;
+import com.example.client.system.CustomMusicManager;
+import com.mojang.blaze3d.resource.CrossFrameResourcePool;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.renderer.GameRenderer;
+import org.spongepowered.asm.mixin.Final;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Shadow;
+import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+
+/**
+ * Hooks GameRenderer for MagneticBlurRenderer:
+ * 1) Captures the 3D world before GuiRenderer renders in-game HUD widgets.
+ * 2) Runs Dual-Kawase blur passes during GUI stratum blur without blurring fonts.
+ */
+@Mixin(value = GameRenderer.class, priority = 1100)
+public class MagneticBlurMixin {
+	@Shadow
+	@Final
+	private Minecraft minecraft;
+
+	@Shadow
+	@Final
+	private CrossFrameResourcePool resourcePool;
+
+	@Inject(
+		method = "render",
+		at = @At(value = "INVOKE", target = "Lnet/minecraft/client/gui/render/GuiRenderer;render(Lcom/mojang/blaze3d/buffers/GpuBufferSlice;)V")
+	)
+	private void magnetic$captureHudBlur(CallbackInfo ci) {
+		CustomMusicManager.renderFrameUpdate(this.minecraft);
+		MagneticBlurRenderer.getInstance().captureWorldForHud(this.minecraft, this.minecraft.getMainRenderTarget(), this.resourcePool);
+	}
+
+	@Inject(method = "processBlurEffect", at = @At("HEAD"), cancellable = true)
+	private void magnetic$processGuiKawaseBlur(CallbackInfo ci) {
+		if (MagneticBlurRenderer.getInstance().handleGuiBlurPass(this.minecraft, this.minecraft.getMainRenderTarget(), this.resourcePool)) {
+			ci.cancel();
+		}
+	}
+}

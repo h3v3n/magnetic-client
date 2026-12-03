@@ -1,0 +1,228 @@
+name: Build & Release Magnetic Ecosystem
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Optional tag name to publish a GitHub Release on manual dispatch (leave empty for build-only)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  build-client:
+    name: Build Client JARs (26.1.2 & 26.3)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Java 25
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "25"
+          cache: gradle
+
+      - name: Make Gradle wrapper executable
+        run: chmod +x client/gradlew
+
+      - name: Build Magnetic Client (MC 26.1.2)
+        working-directory: client
+        run: ./gradlew build -PmcVersion=26.1.2 --no-daemon
+
+      - name: Build Magnetic Client (MC 26.3)
+        working-directory: client
+        run: ./gradlew build -PmcVersion=26.3 --no-daemon
+
+      - name: Stage client JAR artifacts
+        run: |
+          mkdir -p staged-jars
+          cp -f client/build/libs/magnetic-reworked-26.1.2.jar staged-jars/magnetic-reworked-26.1.2.jar
+          cp -f client/build/libs/magnetic-reworked-26.3.jar staged-jars/magnetic-reworked-26.3.jar
+          ls -lh staged-jars
+
+      - name: Upload client JARs artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: magnetic-client-jars
+          path: staged-jars/magnetic-reworked-*.jar
+          if-no-files-found: error
+
+  build-windows:
+    name: Build Windows NSIS Installer (.exe)
+    needs: build-client
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: launcher/package-lock.json
+
+      - name: Setup Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust build cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: launcher/src-tauri
+
+      - name: Download built client JARs
+        uses: actions/download-artifact@v4
+        with:
+          name: magnetic-client-jars
+          path: downloaded-jars
+
+      - name: Embed client JARs into Tauri resources
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path "launcher/src-tauri/embedded" | Out-Null
+          New-Item -ItemType Directory -Force -Path "launcher/src-tauri/resources" | Out-Null
+          Copy-Item -Force "downloaded-jars/magnetic-reworked-26.1.2.jar" "launcher/src-tauri/embedded/magnetic-reworked-26.1.2.jar"
+          Copy-Item -Force "downloaded-jars/magnetic-reworked-26.3.jar" "launcher/src-tauri/embedded/magnetic-reworked-26.3.jar"
+          Copy-Item -Force "downloaded-jars/magnetic-reworked-26.1.2.jar" "launcher/src-tauri/embedded/magnetic-reworked.jar"
+          Copy-Item -Force "downloaded-jars/magnetic-reworked-26.1.2.jar" "launcher/src-tauri/resources/magnetic-reworked-26.1.2.jar"
+          Copy-Item -Force "downloaded-jars/magnetic-reworked-26.3.jar" "launcher/src-tauri/resources/magnetic-reworked-26.3.jar"
+          Copy-Item -Force "downloaded-jars/magnetic-reworked-26.1.2.jar" "launcher/src-tauri/resources/magnetic-reworked.jar"
+          Get-ChildItem "launcher/src-tauri/embedded", "launcher/src-tauri/resources"
+
+      - name: Install launcher frontend dependencies
+        working-directory: launcher
+        run: npm ci
+
+      - name: Build Windows NSIS installer (.exe)
+        working-directory: launcher
+        run: npx tauri build --bundles nsis
+
+      - name: Stage Windows installer artifact
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path "release-windows" | Out-Null
+          Copy-Item -Force "launcher/src-tauri/target/release/bundle/nsis/*.exe" "release-windows/"
+          Get-ChildItem "release-windows"
+
+      - name: Upload Windows installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: magnetic-launcher-windows
+          path: release-windows/*.exe
+          if-no-files-found: error
+
+  build-linux:
+    name: Build Linux Release (.deb / .AppImage / Binary)
+    needs: build-client
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Tauri Linux system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            build-essential \
+            curl \
+            wget \
+            file \
+            libxdo-dev \
+            libssl-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            patchelf
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: launcher/package-lock.json
+
+      - name: Setup Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust build cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: launcher/src-tauri
+
+      - name: Download built client JARs
+        uses: actions/download-artifact@v4
+        with:
+          name: magnetic-client-jars
+          path: downloaded-jars
+
+      - name: Embed client JARs into Tauri resources
+        run: |
+          mkdir -p launcher/src-tauri/embedded launcher/src-tauri/resources
+          cp -f downloaded-jars/magnetic-reworked-26.1.2.jar launcher/src-tauri/embedded/magnetic-reworked-26.1.2.jar
+          cp -f downloaded-jars/magnetic-reworked-26.3.jar launcher/src-tauri/embedded/magnetic-reworked-26.3.jar
+          cp -f downloaded-jars/magnetic-reworked-26.1.2.jar launcher/src-tauri/embedded/magnetic-reworked.jar
+          cp -f downloaded-jars/magnetic-reworked-26.1.2.jar launcher/src-tauri/resources/magnetic-reworked-26.1.2.jar
+          cp -f downloaded-jars/magnetic-reworked-26.3.jar launcher/src-tauri/resources/magnetic-reworked-26.3.jar
+          cp -f downloaded-jars/magnetic-reworked-26.1.2.jar launcher/src-tauri/resources/magnetic-reworked.jar
+
+      - name: Install launcher frontend dependencies
+        working-directory: launcher
+        run: npm ci
+
+      - name: Build Linux packages
+        working-directory: launcher
+        run: |
+          npm run build
+          if ! npx tauri build --bundles deb,appimage; then
+            echo "AppImage bundling failed on runner; falling back to deb + standalone binary..."
+            npx tauri build --bundles deb || npx tauri build --no-bundle
+          fi
+
+      - name: Stage Linux release artifacts
+        run: |
+          mkdir -p release-linux
+          cp -f launcher/src-tauri/target/release/magnetic-launcher release-linux/magnetic-launcher-linux-x64
+          cp -f launcher/src-tauri/target/release/bundle/deb/*.deb release-linux/ 2>/dev/null || true
+          cp -f launcher/src-tauri/target/release/bundle/appimage/*.AppImage release-linux/ 2>/dev/null || true
+          ls -lh release-linux
+
+      - name: Upload Linux artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: magnetic-launcher-linux
+          path: release-linux/*
+          if-no-files-found: error
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [build-client, build-windows, build-linux]
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.release_tag != '')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+
+      - name: List release assets
+        run: ls -lhR release-assets
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || inputs.release_tag }}
+          name: Magnetic Ecosystem ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || inputs.release_tag }}
+          generate_release_notes: true
+          draft: false
+          prerelease: false
+          files: |
+            release-assets/magnetic-launcher-windows/*.exe
+            release-assets/magnetic-launcher-linux/*
+            release-assets/magnetic-client-jars/*.jar

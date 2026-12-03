@@ -1,0 +1,86 @@
+{
+    "targets": {
+        "ping": {},
+        "pong": {}
+    },
+    "passes": [
+        {
+            "vertex_shader": "minecraft:core/screenquad",
+            "fragment_shader": "modid:post/kawase_down",
+            "inputs": [
+                { "sampler_name": "In", "target": "minecraft:main", "bilinear": true }
+            ],
+            "output": "ping",
+            "uniforms": {
+                "KawaseConfig": [
+                    { "name": "Offset", "type": "float", "value": 2.6 }
+                ]
+            }
+        },
+        {
+            "vertex_shader": "minecraft:core/screenquad",
+            "fragment_shader": "modid:post/kawase_down",
+            "inputs": [
+                { "sampler_name": "In", "target": "ping", "bilinear": true }
+            ],
+            "output": "pong",
+            "uniforms": {
+                "KawaseConfig": [
+                    { "name": "Offset", "type": "float", "value": 4.2 }
+                ]
+            }
+        },
+        {
+            "vertex_shader": "minecraft:core/screenquad",
+            "fragment_shader": "modid:post/kawase_down",
+            "inputs": [
+                { "sampler_name": "In", "target": "pong", "bilinear": true }
+            ],
+            "output": "ping",
+            "uniforms": {
+                "KawaseConfig": [
+                    { "name": "Offset", "type": "float", "value": 5.8 }
+                ]
+            }
+        },
+        {
+            "vertex_shader": "minecraft:core/screenquad",
+            "fragment_shader": "modid:post/kawase_up",
+            "inputs": [
+                { "sampler_name": "In", "target": "ping", "bilinear": true }
+            ],
+            "output": "pong",
+            "uniforms": {
+                "KawaseConfig": [
+                    { "name": "Offset", "type": "float", "value": 5.2 }
+                ]
+            }
+        },
+        {
+            "vertex_shader": "minecraft:core/screenquad",
+            "fragment_shader": "modid:post/kawase_up",
+            "inputs": [
+                { "sampler_name": "In", "target": "pong", "bilinear": true }
+            ],
+            "output": "ping",
+            "uniforms": {
+                "KawaseConfig": [
+                    { "name": "Offset", "type": "float", "value": 3.4 }
+                ]
+            }
+        },
+        {
+            "vertex_shader": "minecraft:core/screenquad",
+            "fragment_shader": "modid:post/kawase_up",
+            "inputs": [
+                { "sampler_name": "In", "target": "ping", "bilinear": true }
+            ],
+            "output": "minecraft:main",
+            "uniforms": {
+                "KawaseConfig": [
+                    { "name": "Offset", "type": "float", "value": 2.0 }
+                ]
+            }
+        }
+    ]
+}

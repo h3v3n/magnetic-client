@@ -1,0 +1,1084 @@
+package com.example.client.render;
+
+import com.example.client.mixin.GuiGraphicsExtractorAccessor;
+import com.mojang.blaze3d.platform.NativeImage;
+import com.mojang.blaze3d.systems.RenderSystem;
+import com.mojang.blaze3d.vertex.VertexConsumer;
+import com.mojang.blaze3d.pipeline.BlendFunction;
+import com.mojang.blaze3d.pipeline.ColorTargetState;
+import com.mojang.blaze3d.pipeline.DepthStencilState;
+import com.mojang.blaze3d.pipeline.RenderPipeline;
+import com.mojang.blaze3d.platform.CompareOp;
+import com.mojang.blaze3d.textures.FilterMode;
+import com.mojang.blaze3d.textures.GpuTextureView;
+import com.mojang.blaze3d.vertex.VertexFormat;
+import com.mojang.blaze3d.vertex.VertexFormatElement;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.client.gui.navigation.ScreenRectangle;
+import net.minecraft.client.gui.render.TextureSetup;
+import net.minecraft.client.renderer.RenderPipelines;
+import net.minecraft.client.renderer.state.gui.GuiElementRenderState;
+import net.minecraft.client.renderer.texture.DynamicTexture;
+import net.minecraft.resources.Identifier;
+import org.joml.Matrix3x2f;
+import org.joml.Matrix3x2fc;
+
+import java.util.ArrayDeque;
+import java.util.Arrays;
+import java.util.Deque;
+
+/**
+ * Anti-aliased 2D rendering utilities for Magnetic Client.
+ * Rounded rectangles and outlines use an analytical SDF-generated 9-slice
+ * DynamicTexture rendered via RenderPipelines.GUI_TEXTURED for crisp,
+ * smooth corners with zero polygon stair-stepping.
+ */
+public final class Render2D {
+	private static final int SDF_TEX_SIZE = 96;
+	private static final float SDF_TEX_RADIUS = 32.0F;
+	private static final float SDF_UV_CORNER = SDF_TEX_RADIUS / SDF_TEX_SIZE;
+	private static final float SDF_UV_FAR = 1.0F - SDF_UV_CORNER;
+
+	private static final Identifier FILL_TEX_ID = Identifier.fromNamespaceAndPath("modid", "textures/gui/magnetic_sdf_fill.png");
+	private static final Identifier OUTLINE_TEX_ID = Identifier.fromNamespaceAndPath("modid", "textures/gui/magnetic_sdf_outline.png");
+	private static final Identifier ROUNDED_GLASS_SHADER_ID = Identifier.fromNamespaceAndPath("modid", "core/rounded_glass");
+
+	private static final VertexFormat ROUNDED_GLASS_FORMAT = VertexFormat.builder()
+		.add("Position", VertexFormatElement.POSITION)
+		.add("UV0", VertexFormatElement.UV0)
+		.add("Color", VertexFormatElement.COLOR)
+		.add("UV1", VertexFormatElement.UV1)
+		.add("UV2", VertexFormatElement.UV2)
+		.build();
+
+	private static final RenderPipeline ROUNDED_GLASS_PIPELINE = RenderPipeline.builder(RenderPipelines.GUI_TEXTURED_SNIPPET)
+		.withLocation(Identifier.fromNamespaceAndPath("modid", "pipeline/rounded_glass"))
+		.withVertexShader(ROUNDED_GLASS_SHADER_ID)
+		.withFragmentShader(ROUNDED_GLASS_SHADER_ID)
+		.withCull(false)
+		.withDepthStencilState(new DepthStencilState(CompareOp.ALWAYS_PASS, false))
+		.withColorTargetState(new ColorTargetState(BlendFunction.TRANSLUCENT))
+		.withVertexFormat(ROUNDED_GLASS_FORMAT, VertexFormat.Mode.QUADS)
+		.build();
+
+	private static DynamicTexture fillTexture;
+	private static DynamicTexture outlineTexture;
+	private static TextureSetup fillTexSetup;
+	private static TextureSetup outlineTexSetup;
+	private static final Deque<ScreenRectangle> SCISSOR_STACK = new ArrayDeque<>();
+
+	private static final class BlackHoleCache {
+		float cx, cy, radius, alpha;
+		int accentColor;
+		float[] coords;
+		int[] colors;
+		int quadCount;
+		float minX, minY, maxX, maxY;
+	}
+
+	private static final BlackHoleCache[] BLACK_HOLE_CACHE = new BlackHoleCache[4];
+	private static int blackHoleCacheCursor = 0;
+
+	private Render2D() {
+	}
+
+	public static void pushScissor(GuiGraphicsExtractor graphics, float x, float y, float width, float height) {
+		int guiW = Math.max(1, graphics.guiWidth());
+		int guiH = Math.max(1, graphics.guiHeight());
+		int x0 = Math.round(x);
+		int y0 = Math.round(y);
+		int w = Math.max(0, Math.round(width));
+		int h = Math.max(0, Math.round(height));
+
+		ScreenRectangle raw = new ScreenRectangle(x0, y0, w, h).transformAxisAligned(graphics.pose());
+		ScreenRectangle screenClamp = new ScreenRectangle(0, 0, guiW, guiH);
+		ScreenRectangle rect = raw.intersection(screenClamp);
+		if (rect == null) {
+			rect = new ScreenRectangle(0, 0, 0, 0);
+		}
+		if (!SCISSOR_STACK.isEmpty()) {
+			ScreenRectangle parent = SCISSOR_STACK.peek();
+			ScreenRectangle intersected = rect.intersection(parent);
+			rect = intersected != null ? intersected : new ScreenRectangle(0, 0, 0, 0);
+		}
+		SCISSOR_STACK.push(rect);
+
+		graphics.pose().pushMatrix();
+		graphics.pose().identity();
+		graphics.enableScissor(rect.left(), rect.top(), rect.right(), rect.bottom());
+		graphics.pose().popMatrix();
+	}
+
+	public static void popScissor(GuiGraphicsExtractor graphics) {
+		if (!SCISSOR_STACK.isEmpty()) {
+			SCISSOR_STACK.pop();
+		}
+		graphics.disableScissor();
+	}
+
+	public static ScreenRectangle currentScissor() {
+		return SCISSOR_STACK.isEmpty() ? null : SCISSOR_STACK.peek();
+	}
+
+	public static void clearScissor() {
+		SCISSOR_STACK.clear();
+	}
+
+	public static float easeOutExpo(float t) {
+		float clamped = Math.max(0.0F, Math.min(1.0F, t));
+		return clamped >= 1.0F ? 1.0F : 1.0F - (float) Math.pow(2.0, -10.0 * clamped);
+	}
+
+	public static float easeOutQuint(float t) {
+		float clamped = Math.max(0.0F, Math.min(1.0F, t));
+		float inv = 1.0F - clamped;
+		return 1.0F - inv * inv * inv * inv * inv;
+	}
+
+	/**
+	 * Framerate-independent exponential damping factor for any monitor refresh rate.
+	 */
+	public static float dampFactor(float speed, float dtSeconds) {
+		return 1.0F - (float) Math.exp(-speed * Math.max(0.0F, dtSeconds));
+	}
+
+	public static float lerp(float a, float b, float t) {
+		return a + (b - a) * t;
+	}
+
+	public static int multiplyAlpha(int argb, float alphaFactor) {
+		int a = Math.max(0, Math.min(255, Math.round(((argb >>> 24) & 0xFF) * alphaFactor)));
+		return (a << 24) | (argb & 0x00FFFFFF);
+	}
+
+	/**
+	 * Pre-generates and registers SDF textures on the render thread before UI batching
+	 * to prevent texture-upload races with ImmediatelyFast.
+	 */
+	public static void warmup() {
+		Minecraft mc = Minecraft.getInstance();
+		if (mc != null && mc.isSameThread()) {
+			ensureTextures();
+		}
+	}
+
+	private static synchronized void ensureTextures() {
+		if (fillTexture != null && outlineTexture != null) {
+			return;
+		}
+		Minecraft mc = Minecraft.getInstance();
+		if (mc == null || !mc.isSameThread()) {
+			return;
+		}
+		if (fillTexture == null) {
+			NativeImage img = generateSdfImage(false);
+			fillTexture = new DynamicTexture(() -> "magnetic_sdf_fill", img);
+			mc.getTextureManager().register(FILL_TEX_ID, fillTexture);
+		}
+		if (outlineTexture == null) {
+			NativeImage img = generateSdfImage(true);
+			outlineTexture = new DynamicTexture(() -> "magnetic_sdf_outline", img);
+			mc.getTextureManager().register(OUTLINE_TEX_ID, outlineTexture);
+		}
+	}
+
+	/**
+	 * Generates a white 96x96 9-slice mask using an analytical rounded-box SDF.
+	 */
+	private static NativeImage generateSdfImage(boolean outlineOnly) {
+		NativeImage image = new NativeImage(SDF_TEX_SIZE, SDF_TEX_SIZE, false);
+		float center = (SDF_TEX_SIZE - 1) * 0.5F;
+		float halfBox = center - 1.0F;
+		float r = SDF_TEX_RADIUS;
+
+		for (int y = 0; y < SDF_TEX_SIZE; y++) {
+			for (int x = 0; x < SDF_TEX_SIZE; x++) {
+				float px = Math.abs(x - center) - (halfBox - r);
+				float py = Math.abs(y - center) - (halfBox - r);
+				float qx = Math.max(px, 0.0F);
+				float qy = Math.max(py, 0.0F);
+				float dist = (float) Math.hypot(qx, qy) + Math.min(Math.max(px, py), 0.0F) - r;
+
+				float alpha;
+				if (outlineOnly) {
+					float halfStroke = 1.6F;
+					float ringDist = Math.abs(dist + halfStroke) - halfStroke;
+					alpha = 1.0F - smoothstep(-1.15F, 1.15F, ringDist);
+				} else {
+					alpha = 1.0F - smoothstep(-0.75F, 0.75F, dist);
+				}
+
+				int a = Math.max(0, Math.min(255, Math.round(alpha * 255.0F)));
+				image.setPixel(x, y, (a << 24) | 0x00FFFFFF);
+			}
+		}
+		return image;
+	}
+
+	private static float smoothstep(float edge0, float edge1, float x) {
+		float t = Math.max(0.0F, Math.min(1.0F, (x - edge0) / (edge1 - edge0)));
+		return t * t * (3.0F - 2.0F * t);
+	}
+
+	public static void drawRoundedRect(GuiGraphicsExtractor graphics, int x, int y, int width, int height, int radius, int color) {
+		drawRoundedRect(graphics, (float) x, (float) y, (float) width, (float) height, (float) radius, color);
+	}
+
+	public static void drawRoundedRect(GuiGraphicsExtractor graphics, float x, float y, float width, float height, float radius, int color) {
+		if (width <= 0.0F || height <= 0.0F || (color >>> 24) == 0) {
+			return;
+		}
+		ensureTextures();
+		if (fillTexture == null) {
+			return;
+		}
+		submitNineSlice(graphics, fillTexture, x, y, width, height, radius, color);
+	}
+
+	public static void drawRoundedOutline(GuiGraphicsExtractor graphics, int x, int y, int width, int height, int radius, int color) {
+		drawRoundedOutline(graphics, (float) x, (float) y, (float) width, (float) height, (float) radius, 1.25F, color);
+	}
+
+	public static void drawRoundedOutline(GuiGraphicsExtractor graphics, float x, float y, float width, float height, float radius, float thickness, int color) {
+		if (width <= 1.0F || height <= 1.0F || thickness <= 0.0F || (color >>> 24) == 0) {
+			return;
+		}
+		ensureTextures();
+		if (outlineTexture == null) {
+			return;
+		}
+		submitNineSlice(graphics, outlineTexture, x, y, width, height, radius, color);
+	}
+
+	public static void drawRoundedPanel(GuiGraphicsExtractor graphics, int x, int y, int width, int height, int radius, int fillColor, int borderColor) {
+		drawRoundedPanel(graphics, (float) x, (float) y, (float) width, (float) height, (float) radius, fillColor, borderColor);
+	}
+
+	public static void drawRoundedPanel(GuiGraphicsExtractor graphics, float x, float y, float width, float height, float radius, int fillColor, int borderColor) {
+		if (width <= 0.0F || height <= 0.0F) {
+			return;
+		}
+		if ((fillColor >>> 24) != 0) {
+			drawRoundedRect(graphics, x, y, width, height, radius, fillColor);
+		}
+		if ((borderColor >>> 24) != 0) {
+			drawRoundedOutline(graphics, x, y, width, height, radius, 1.25F, borderColor);
+		}
+	}
+
+	/**
+	 * Draws a sleek Obsidian Minimalist vertical scrollbar and returns the thumb bounds [thumbX, thumbY, thumbW, thumbH].
+	 */
+	public static float[] drawScrollbar(GuiGraphicsExtractor graphics, float trackX, float trackY, float trackH,
+										float scrollY, float maxScroll, float viewH, int accent, boolean active) {
+		if (maxScroll <= 0.5F || trackH <= 8.0F) {
+			return new float[]{trackX, trackY, 0.0F, 0.0F};
+		}
+		float trackW = 4.0F;
+		drawRoundedRect(graphics, trackX, trackY, trackW, trackH, 2.0F, 0x3809090E);
+		float totalContent = Math.max(viewH + 1.0F, viewH + maxScroll);
+		float thumbH = Math.max(24.0F, Math.min(trackH, trackH * (viewH / totalContent)));
+		float ratio = Math.max(0.0F, Math.min(1.0F, scrollY / maxScroll));
+		float thumbY = trackY + (trackH - thumbH) * ratio;
+		int thumbCol = active ? withAlpha(accent, 235) : withAlpha(accent, 155);
+		drawRoundedRect(graphics, trackX, thumbY, trackW, thumbH, 2.0F, thumbCol);
+		return new float[]{trackX - 4.0F, thumbY, trackW + 8.0F, thumbH};
+	}
+
+	/**
+	 * Draws a smoked-glass rounded panel with subtle inner frosted sheen and 1px border.
+	 */
+	public static void drawRoundedBlurPanel(GuiGraphicsExtractor graphics, float x, float y, float width, float height, float radius, int fillColor, int borderColor) {
+		if (width <= 0.0F || height <= 0.0F) {
+			return;
+		}
+		float r = Math.max(1.0F, Math.min(radius, Math.min(width, height) * 0.5F));
+		if (((fillColor >>> 24) & 0xFF) < 0xEE && submitRoundedGlassPanel(graphics, x, y, width, height, r, fillColor, borderColor, false)) {
+			return;
+		}
+		drawRoundedPanel(graphics, x, y, width, height, r, fillColor, borderColor);
+		BlurRenderer.drawFrostedOverlay(graphics, x, y, width, height, r);
+	}
+
+	/**
+	 * Draws an Obsidian Minimalist frosted glass panel using a single full quad
+	 * clipped analytically via SDF in the rounded_glass fragment shader (zero corner artifacts),
+	 * blending Dual-Kawase blurred backdrop with dark glass tint and a smooth 1px border.
+	 */
+	public static void drawFrostedGlassPanel(GuiGraphicsExtractor graphics, float x, float y, float width, float height, float radius) {
+		drawFrostedGlassPanel(graphics, x, y, width, height, radius, 0xB30C0D12, 0x17FFFFFF, true);
+	}
+
+	public static void drawFrostedGlassPanel(GuiGraphicsExtractor graphics, float x, float y, float width, float height, float radius, int glassTint, int borderColor) {
+		drawFrostedGlassPanel(graphics, x, y, width, height, radius, glassTint, borderColor, true);
+	}
+
+	public static boolean drawTexture(GuiGraphicsExtractor graphics,
+									  net.minecraft.client.renderer.texture.AbstractTexture texture,
+									  float x, float y, float width, float height, int color) {
+		if (texture == null) {
+			return false;
+		}
+		GpuTextureView view = texture.getTextureView();
+		if (view == null) {
+			return false;
+		}
+		drawTexturedRect(graphics, view, x, y, width, height, color);
+		return true;
+	}
+
+	public static boolean drawTextureId(GuiGraphicsExtractor graphics, net.minecraft.client.Minecraft mc,
+										net.minecraft.resources.Identifier id,
+										float x, float y, float width, float height, int color) {
+		if (mc == null || id == null) {
+			return false;
+		}
+		return drawTexture(graphics, mc.getTextureManager().getTexture(id), x, y, width, height, color);
+	}
+
+	public static void drawTexturedRect(GuiGraphicsExtractor graphics, GpuTextureView textureView,
+										float x, float y, float width, float height, int color) {
+		drawTexturedRectUv(graphics, textureView, x, y, width, height, 0.0F, 0.0F, 1.0F, 1.0F, color);
+	}
+
+	public static void drawTexturedRectUv(GuiGraphicsExtractor graphics, GpuTextureView textureView,
+										  float x, float y, float width, float height,
+										  float u0, float v0, float u1, float v1, int color) {
+		if (textureView == null || width <= 0.0F || height <= 0.0F || (color >>> 24) == 0) {
+			return;
+		}
+		Matrix3x2f poseSnapshot = new Matrix3x2f(graphics.pose());
+		ScreenRectangle bounds = new ScreenRectangle(
+			(int) Math.floor(x) - 1,
+			(int) Math.floor(y) - 1,
+			(int) Math.ceil(width) + 2,
+			(int) Math.ceil(height) + 2
+		).transformMaxBounds(poseSnapshot);
+		TextureSetup texSetup = TextureSetup.singleTexture(
+			textureView,
+			RenderSystem.getSamplerCache().getClampToEdge(FilterMode.LINEAR)
+		);
+		float[] coords = {
+			x, y,
+			x, y + height,
+			x + width, y + height,
+			x + width, y
+		};
+		float[] uvs = {
+			u0, v0,
+			u0, v1,
+			u1, v1,
+			u1, v0
+		};
+		((GuiGraphicsExtractorAccessor) graphics).magnetic$getGuiRenderState().addGuiElement(
+			new TexturedNineSliceRenderState(poseSnapshot, texSetup, coords, uvs, 1, color, bounds, currentScissor())
+		);
+	}
+
+	public static void drawHudWidgetBackground(GuiGraphicsExtractor graphics, com.example.client.modules.MagneticModules.ModuleId id,
+											   float x, float y, float width, float height, float radius, int accent) {
+		var st = com.example.client.modules.MagneticModules.state(id);
+		if (!st.showBackground) {
+			return;
+		}
+		int borderCol = (st.accentColor & 0x00FFFFFF) != 0
+			? withAlpha(accent, 90)
+			: 0x18FFFFFF;
+		boolean canBlur = st.useBlur
+			&& com.example.client.modules.MagneticModules.config().hudRealTimeBlur
+			&& !com.example.client.modules.compat.OptimizationCompat.isIrisShaderActive()
+			&& MagneticBlurRenderer.getInstance().getBlurTextureView(false) != null;
+		if (canBlur) {
+			drawFrostedGlassPanel(graphics, x, y, width, height, radius, 0x8F09090D, borderCol, false);
+		} else {
+			drawRoundedPanel(graphics, x, y, width, height, radius, 0xA609090D, borderCol);
+		}
+	}
+
+	public static void drawLine(GuiGraphicsExtractor graphics, float x0, float y0, float x1, float y1, float thickness, int color) {
+		if ((color >>> 24) == 0 || thickness <= 0.0F) {
+			return;
+		}
+		float dx = x1 - x0;
+		float dy = y1 - y0;
+		float len = (float) Math.hypot(dx, dy);
+		if (len < 0.001F) {
+			return;
+		}
+		float nx = -dy / len * (thickness * 0.5F);
+		float ny = dx / len * (thickness * 0.5F);
+		QuadBatch batch = new QuadBatch(1);
+		batch.quad(
+			x0 + nx, y0 + ny, color,
+			x0 - nx, y0 - ny, color,
+			x1 - nx, y1 - ny, color,
+			x1 + nx, y1 + ny, color
+		);
+		batch.submit(graphics);
+	}
+
+	public static void drawCircleFilled(GuiGraphicsExtractor graphics, float cx, float cy, float radius, int color) {
+		if (radius <= 0.25F || (color >>> 24) == 0) {
+			return;
+		}
+		QuadBatch batch = new QuadBatch(28);
+		addDisc(batch, cx, cy, radius, color, color, 24);
+		batch.submit(graphics);
+	}
+
+	public static void drawCircleOutline(GuiGraphicsExtractor graphics, float cx, float cy, float radius, float thickness, int color) {
+		if (radius <= 0.5F || thickness <= 0.1F || (color >>> 24) == 0) {
+			return;
+		}
+		int segs = 28;
+		float inner = Math.max(0.1F, radius - thickness * 0.5F);
+		float outer = radius + thickness * 0.5F;
+		QuadBatch batch = new QuadBatch(segs);
+		addEllipseRing(batch, cx, cy, inner, outer, 1.0F, 1.0F, 0.0F, color, color, segs);
+		batch.submit(graphics);
+	}
+
+	public static void drawFrostedGlassPanel(GuiGraphicsExtractor graphics, float x, float y, float width, float height, float radius, int glassTint, int borderColor, boolean strongBlur) {
+		if (width <= 0.0F || height <= 0.0F) {
+			return;
+		}
+		float r = Math.max(1.0F, Math.min(radius, Math.min(width, height) * 0.5F));
+		if (submitRoundedGlassPanel(graphics, x, y, width, height, r, glassTint, borderColor, strongBlur)) {
+			return;
+		}
+		drawRoundedPanel(graphics, x, y, width, height, r, glassTint, borderColor);
+		BlurRenderer.drawFrostedOverlay(graphics, x, y, width, height, r);
+	}
+
+	public static void fillGradientVertical(GuiGraphicsExtractor graphics, float x, float y, float width, float height, int topColor, int bottomColor) {
+		if (width <= 0.0F || height <= 0.0F) {
+			return;
+		}
+		QuadBatch batch = new QuadBatch(1);
+		batch.quad(
+			x, y, topColor,
+			x, y + height, bottomColor,
+			x + width, y + height, bottomColor,
+			x + width, y, topColor
+		);
+		batch.submit(graphics);
+	}
+
+	/**
+	 * Draws a sleek slanted "/" separator for the Obsidian Minimalist bottom dock.
+	 */
+	public static void drawDiagonalDivider(GuiGraphicsExtractor graphics, float x, float y, float height, float slantPx, float thickness, int color) {
+		if (height <= 0.0F || thickness <= 0.0F || ((color >>> 24) & 0xFF) == 0) {
+			return;
+		}
+		float half = thickness * 0.5F;
+		float topLeft = x + slantPx - half;
+		float topRight = x + slantPx + half;
+		float botLeft = x - slantPx - half;
+		float botRight = x - slantPx + half;
+		QuadBatch batch = new QuadBatch(1);
+		batch.quad(
+			topLeft, y, color,
+			botLeft, y + height, color,
+			botRight, y + height, color,
+			topRight, y, color
+		);
+		batch.submit(graphics);
+	}
+
+	private static boolean submitRoundedGlassPanel(GuiGraphicsExtractor graphics, float x, float y, float width, float height,
+												 float radius, int glassTint, int borderColor, boolean strongBlur) {
+		GpuTextureView blurred = MagneticBlurRenderer.getInstance().getBlurTextureView(strongBlur);
+		if (blurred == null) {
+			return false;
+		}
+		Minecraft mc = Minecraft.getInstance();
+		float screenW = Math.max(1.0F, mc.getWindow().getGuiScaledWidth());
+		float screenH = Math.max(1.0F, mc.getWindow().getGuiScaledHeight());
+		float halfW = width * 0.5F;
+		float halfH = height * 0.5F;
+		int halfW16 = Math.max(1, Math.min(32767, Math.round(halfW * 16.0F)));
+		int halfH16 = Math.max(1, Math.min(32767, Math.round(halfH * 16.0F)));
+		int radius16 = Math.max(1, Math.min(32767, Math.round(radius * 16.0F)));
+		int borderAlpha = (borderColor >>> 24) & 0xFF;
+
+		Matrix3x2f poseSnapshot = new Matrix3x2f(graphics.pose());
+		ScreenRectangle bounds = new ScreenRectangle(
+			(int) Math.floor(x) - 1,
+			(int) Math.floor(y) - 1,
+			(int) Math.ceil(width) + 2,
+			(int) Math.ceil(height) + 2
+		).transformMaxBounds(poseSnapshot);
+
+		float[] coords = {
+			x, y,
+			x, y + height,
+			x + width, y + height,
+			x + width, y
+		};
+		float[] uvs = new float[8];
+		setUvFromPose(uvs, 0, x, y, poseSnapshot, screenW, screenH);
+		setUvFromPose(uvs, 2, x, y + height, poseSnapshot, screenW, screenH);
+		setUvFromPose(uvs, 4, x + width, y + height, poseSnapshot, screenW, screenH);
+		setUvFromPose(uvs, 6, x + width, y, poseSnapshot, screenW, screenH);
+
+		TextureSetup texSetup = TextureSetup.singleTexture(
+			blurred,
+			RenderSystem.getSamplerCache().getClampToEdge(FilterMode.LINEAR)
+		);
+		((GuiGraphicsExtractorAccessor) graphics).magnetic$getGuiRenderState().addGuiElement(
+			new RoundedGlassRenderState(
+				poseSnapshot, texSetup, coords, uvs,
+				halfW, halfH, halfW16, halfH16, radius16, borderAlpha, glassTint,
+				bounds, currentScissor()
+			)
+		);
+		return true;
+	}
+
+	private static void setUvFromPose(float[] uvs, int offset, float lx, float ly, Matrix3x2f pose, float sw, float sh) {
+		float sx = pose.m00() * lx + pose.m10() * ly + pose.m20();
+		float sy = pose.m01() * lx + pose.m11() * ly + pose.m21();
+		uvs[offset] = sx / sw;
+		uvs[offset + 1] = 1.0F - (sy / sh);
+	}
+
+	private static void submitNineSlice(GuiGraphicsExtractor graphics, DynamicTexture texture,
+										float x, float y, float width, float height, float radius, int color) {
+		float r = Math.max(1.0F, Math.min(radius, Math.min(width, height) * 0.5F));
+		float x1 = x + r;
+		float x2 = x + width - r;
+		float x3 = x + width;
+		float y1 = y + r;
+		float y2 = y + height - r;
+		float y3 = y + height;
+
+		float[] coords = new float[9 * 8];
+		float[] uvs = new float[9 * 8];
+		int count = 0;
+
+		for (int row = 0; row < 3; row++) {
+			float py0 = row == 0 ? y : (row == 1 ? y1 : y2);
+			float py1 = row == 0 ? y1 : (row == 1 ? y2 : y3);
+			if (py1 <= py0) {
+				continue;
+			}
+			float v0 = row == 0 ? 0.0F : (row == 1 ? SDF_UV_CORNER : SDF_UV_FAR);
+			float v1 = row == 0 ? SDF_UV_CORNER : (row == 1 ? SDF_UV_FAR : 1.0F);
+			for (int col = 0; col < 3; col++) {
+				float px0 = col == 0 ? x : (col == 1 ? x1 : x2);
+				float px1 = col == 0 ? x1 : (col == 1 ? x2 : x3);
+				if (px1 <= px0) {
+					continue;
+				}
+				float u0 = col == 0 ? 0.0F : (col == 1 ? SDF_UV_CORNER : SDF_UV_FAR);
+				float u1 = col == 0 ? SDF_UV_CORNER : (col == 1 ? SDF_UV_FAR : 1.0F);
+
+				int i = count * 8;
+				coords[i] = px0;
+				coords[i + 1] = py0;
+				coords[i + 2] = px0;
+				coords[i + 3] = py1;
+				coords[i + 4] = px1;
+				coords[i + 5] = py1;
+				coords[i + 6] = px1;
+				coords[i + 7] = py0;
+
+				uvs[i] = u0;
+				uvs[i + 1] = v0;
+				uvs[i + 2] = u0;
+				uvs[i + 3] = v1;
+				uvs[i + 4] = u1;
+				uvs[i + 5] = v1;
+				uvs[i + 6] = u1;
+				uvs[i + 7] = v0;
+				count++;
+			}
+		}
+
+		if (count == 0) {
+			return;
+		}
+		Matrix3x2f poseSnapshot = new Matrix3x2f(graphics.pose());
+		ScreenRectangle bounds = new ScreenRectangle(
+			(int) Math.floor(x) - 1,
+			(int) Math.floor(y) - 1,
+			(int) Math.ceil(width) + 2,
+			(int) Math.ceil(height) + 2
+		).transformMaxBounds(poseSnapshot);
+
+		TextureSetup texSetup;
+		if (texture == fillTexture) {
+			if (fillTexSetup == null) {
+				fillTexSetup = TextureSetup.singleTexture(
+					texture.getTextureView(),
+					RenderSystem.getSamplerCache().getClampToEdge(FilterMode.LINEAR)
+				);
+			}
+			texSetup = fillTexSetup;
+		} else if (texture == outlineTexture) {
+			if (outlineTexSetup == null) {
+				outlineTexSetup = TextureSetup.singleTexture(
+					texture.getTextureView(),
+					RenderSystem.getSamplerCache().getClampToEdge(FilterMode.LINEAR)
+				);
+			}
+			texSetup = outlineTexSetup;
+		} else {
+			texSetup = TextureSetup.singleTexture(
+				texture.getTextureView(),
+				RenderSystem.getSamplerCache().getClampToEdge(FilterMode.LINEAR)
+			);
+		}
+		((GuiGraphicsExtractorAccessor) graphics).magnetic$getGuiRenderState().addGuiElement(
+			new TexturedNineSliceRenderState(poseSnapshot, texSetup, coords, uvs, count, color, bounds, currentScissor())
+		);
+	}
+
+	/**
+	 * Draws a smooth radial gradient disc with anti-aliased outer edge.
+	 */
+	public static void addDisc(QuadBatch batch, float cx, float cy, float radius, int centerColor, int edgeColor, int segments) {
+		if (radius <= 0.0F) {
+			return;
+		}
+		int transparent = edgeColor & 0x00FFFFFF;
+		float outerR = radius + 1.0F;
+		float step = (float) (Math.PI * 2.0 / segments);
+		for (int i = 0; i < segments; i++) {
+			float a0 = i * step;
+			float a1 = (i + 1) * step;
+			float cos0 = (float) Math.cos(a0);
+			float sin0 = (float) Math.sin(a0);
+			float cos1 = (float) Math.cos(a1);
+			float sin1 = (float) Math.sin(a1);
+
+			float x0 = cx + cos0 * radius;
+			float y0 = cy + sin0 * radius;
+			float x1 = cx + cos1 * radius;
+			float y1 = cy + sin1 * radius;
+
+			// Screen-space front-facing winding (negative 2D cross product)
+			batch.triangle(cx, cy, centerColor, x1, y1, edgeColor, x0, y0, edgeColor);
+			batch.quad(
+				x1, y1, edgeColor,
+				cx + cos1 * outerR, cy + sin1 * outerR, transparent,
+				cx + cos0 * outerR, cy + sin0 * outerR, transparent,
+				x0, y0, edgeColor
+			);
+		}
+	}
+
+	/**
+	 * Draws a smooth glowing ring (optionally elliptical via scaleX/scaleY) with rotation.
+	 */
+	public static void addEllipseRing(QuadBatch batch, float cx, float cy, float innerR, float outerR,
+									  float scaleX, float scaleY, float rotationRad,
+									  int innerColor, int outerColor, int segments) {
+		float cosR = (float) Math.cos(rotationRad);
+		float sinR = (float) Math.sin(rotationRad);
+		float step = (float) (Math.PI * 2.0 / segments);
+
+		for (int i = 0; i < segments; i++) {
+			float a0 = i * step;
+			float a1 = (i + 1) * step;
+			float lx0 = (float) Math.cos(a0) * scaleX;
+			float ly0 = (float) Math.sin(a0) * scaleY;
+			float lx1 = (float) Math.cos(a1) * scaleX;
+			float ly1 = (float) Math.sin(a1) * scaleY;
+
+			float ix0 = cx + (lx0 * innerR * cosR - ly0 * innerR * sinR);
+			float iy0 = cy + (lx0 * innerR * sinR + ly0 * innerR * cosR);
+			float ox0 = cx + (lx0 * outerR * cosR - ly0 * outerR * sinR);
+			float oy0 = cy + (lx0 * outerR * sinR + ly0 * outerR * cosR);
+
+			float ix1 = cx + (lx1 * innerR * cosR - ly1 * innerR * sinR);
+			float iy1 = cy + (lx1 * innerR * sinR + ly1 * innerR * cosR);
+			float ox1 = cx + (lx1 * outerR * cosR - ly1 * outerR * sinR);
+			float oy1 = cy + (lx1 * outerR * sinR + ly1 * outerR * cosR);
+
+			batch.quad(ix1, iy1, innerColor, ox1, oy1, outerColor, ox0, oy0, outerColor, ix0, iy0, innerColor);
+		}
+	}
+
+	/**
+	 * Draws a smooth anti-aliased polyline ribbon from point arrays.
+	 */
+	public static void addRibbon(QuadBatch batch, float[] xs, float[] ys, int[] colors, int count, float halfWidth, float aaFeather) {
+		if (count < 2) {
+			return;
+		}
+		for (int i = 0; i < count - 1; i++) {
+			float x0 = xs[i];
+			float y0 = ys[i];
+			float x1 = xs[i + 1];
+			float y1 = ys[i + 1];
+
+			float dx = x1 - x0;
+			float dy = y1 - y0;
+			float len = (float) Math.hypot(dx, dy);
+			if (len < 0.001F) {
+				continue;
+			}
+			float nx = -dy / len;
+			float ny = dx / len;
+
+			int c0 = colors[i];
+			int c1 = colors[i + 1];
+			int t0 = c0 & 0x00FFFFFF;
+			int t1 = c1 & 0x00FFFFFF;
+
+			float inX = nx * halfWidth;
+			float inY = ny * halfWidth;
+			float outX = nx * (halfWidth + aaFeather);
+			float outY = ny * (halfWidth + aaFeather);
+
+			batch.quad(
+				x0 - outX, y0 - outY, t0,
+				x0 - inX, y0 - inY, c0,
+				x1 - inX, y1 - inY, c1,
+				x1 - outX, y1 - outY, t1
+			);
+			batch.quad(
+				x0 - inX, y0 - inY, c0,
+				x0 + inX, y0 + inY, c0,
+				x1 + inX, y1 + inY, c1,
+				x1 - inX, y1 - inY, c1
+			);
+			batch.quad(
+				x0 + inX, y0 + inY, c0,
+				x0 + outX, y0 + outY, t0,
+				x1 + outX, y1 + outY, t1,
+				x1 + inX, y1 + inY, c1
+			);
+		}
+	}
+
+	public static int lerpColor(int colorA, int colorB, float t) {
+		float clamped = Math.max(0.0F, Math.min(1.0F, t));
+		int aA = (colorA >>> 24) & 0xFF;
+		int rA = (colorA >>> 16) & 0xFF;
+		int gA = (colorA >>> 8) & 0xFF;
+		int bA = colorA & 0xFF;
+
+		int aB = (colorB >>> 24) & 0xFF;
+		int rB = (colorB >>> 16) & 0xFF;
+		int gB = (colorB >>> 8) & 0xFF;
+		int bB = colorB & 0xFF;
+
+		int a = Math.round(aA + (aB - aA) * clamped);
+		int r = Math.round(rA + (rB - rA) * clamped);
+		int g = Math.round(gA + (gB - gA) * clamped);
+		int b = Math.round(bA + (bB - bA) * clamped);
+		return (a << 24) | (r << 16) | (g << 8) | b;
+	}
+
+	public static int withAlpha(int rgbOrArgb, int alpha) {
+		int a = Math.max(0, Math.min(255, alpha));
+		return (a << 24) | (rgbOrArgb & 0x00FFFFFF);
+	}
+
+	/**
+	 * Renders the Magnetic Black Hole logo (gravitational lensing glow, event horizon core,
+	 * bright photon ring, rear lensed arc, and tilted foreground accretion disk).
+	 */
+	public static void drawBlackHoleLogo(GuiGraphicsExtractor graphics, float cx, float cy, float radius, int accentColor, float alpha) {
+		if (radius <= 1.0F || alpha <= 0.01F) {
+			return;
+		}
+		BlackHoleCache hit = null;
+		for (BlackHoleCache entry : BLACK_HOLE_CACHE) {
+			if (entry != null && entry.accentColor == accentColor
+				&& Math.abs(entry.cx - cx) < 0.01F && Math.abs(entry.cy - cy) < 0.01F
+				&& Math.abs(entry.radius - radius) < 0.01F && Math.abs(entry.alpha - alpha) < 0.005F) {
+				hit = entry;
+				break;
+			}
+		}
+		if (hit != null) {
+			Matrix3x2f poseSnapshot = new Matrix3x2f(graphics.pose());
+			ScreenRectangle bounds = new ScreenRectangle(
+				(int) Math.floor(hit.minX) - 1,
+				(int) Math.floor(hit.minY) - 1,
+				Math.max(1, (int) Math.ceil(hit.maxX - hit.minX) + 2),
+				Math.max(1, (int) Math.ceil(hit.maxY - hit.minY) + 2)
+			).transformMaxBounds(poseSnapshot);
+			((GuiGraphicsExtractorAccessor) graphics).magnetic$getGuiRenderState().addGuiElement(
+				new QuadBatchRenderState(poseSnapshot, hit.coords, hit.colors, hit.quadCount, bounds, currentScissor())
+			);
+			return;
+		}
+
+		QuadBatch batch = new QuadBatch(280);
+		int outerGlow = multiplyAlpha(lerpColor(accentColor, 0xFFFFFFFF, 0.25F), alpha * 0.22F);
+		int midGlow = multiplyAlpha(lerpColor(accentColor, 0xFFFFFFFF, 0.45F), alpha * 0.52F);
+		int photonInner = multiplyAlpha(lerpColor(0xFFFFFFFF, accentColor, 0.30F), alpha * 0.92F);
+		int photonOuter = multiplyAlpha(accentColor, alpha * 0.14F);
+		int coreCol = multiplyAlpha(0xFF040508, alpha);
+		int rimCol = multiplyAlpha(0x90FFFFFF, alpha);
+
+		// Soft outer gravitational lensing aura
+		addDisc(batch, cx, cy, radius * 1.18F, outerGlow, 0x00000000, 30);
+		// Rear upper lensed light arc (gravitational bending over top of event horizon)
+		float tilt = -0.34F;
+		float cosT = (float) Math.cos(tilt);
+		float sinT = (float) Math.sin(tilt);
+		int rearSegs = 20;
+		float[] rxs = new float[rearSegs];
+		float[] rys = new float[rearSegs];
+		int[] rcols = new int[rearSegs];
+		for (int i = 0; i < rearSegs; i++) {
+			float t = (float) i / (rearSegs - 1);
+			float ang = (float) (Math.PI * (0.08 + 0.84 * t));
+			float lx = (float) -Math.cos(ang) * radius * 0.82F;
+			float ly = (float) -Math.sin(ang) * radius * 0.64F;
+			rxs[i] = cx + (lx * cosT - ly * sinT);
+			rys[i] = cy + (lx * sinT + ly * cosT);
+			float fade = (float) Math.sin(t * Math.PI);
+			rcols[i] = multiplyAlpha(lerpColor(accentColor, 0xFFFFFFFF, 0.55F * fade), alpha * (0.18F + 0.65F * fade));
+		}
+		addRibbon(batch, rxs, rys, rcols, rearSegs, Math.max(0.85F, radius * 0.085F), Math.max(0.5F, radius * 0.04F));
+
+		// Photon ring halo around the horizon
+		addEllipseRing(batch, cx, cy, radius * 0.52F, radius * 0.82F, 1.0F, 1.0F, 0.0F, midGlow, photonOuter, 32);
+		// Deep obsidian event horizon core
+		addDisc(batch, cx, cy, radius * 0.51F, coreCol, coreCol, 28);
+		// Sharp inner photon ring
+		addEllipseRing(batch, cx, cy, radius * 0.49F, radius * 0.56F, 1.0F, 1.0F, 0.0F, photonInner, rimCol, 28);
+
+		// Multi-layered tilted foreground accretion disk (outer plasma + bright core filament)
+		int segs = 24;
+		float[] xs = new float[segs];
+		float[] ys = new float[segs];
+		int[] colsOuter = new int[segs];
+		int[] colsCore = new int[segs];
+		for (int i = 0; i < segs; i++) {
+			float t = (float) i / (segs - 1);
+			float ang = (float) (Math.PI * (0.02 + 0.96 * t));
+			float lx = (float) -Math.cos(ang) * radius * 1.24F;
+			float ly = (float) Math.sin(ang) * radius * 0.34F;
+			xs[i] = cx + (lx * cosT - ly * sinT);
+			ys[i] = cy + (lx * sinT + ly * cosT);
+			float fade = (float) Math.sin(t * Math.PI);
+			colsOuter[i] = multiplyAlpha(accentColor, alpha * (0.22F + 0.55F * fade));
+			colsCore[i] = multiplyAlpha(lerpColor(accentColor, 0xFFFFFFFF, 0.65F + 0.35F * fade), alpha * (0.35F + 0.65F * fade));
+		}
+		addRibbon(batch, xs, ys, colsOuter, segs, Math.max(1.2F, radius * 0.14F), Math.max(0.7F, radius * 0.07F));
+		addRibbon(batch, xs, ys, colsCore, segs, Math.max(0.75F, radius * 0.065F), Math.max(0.45F, radius * 0.035F));
+
+		BlackHoleCache cached = new BlackHoleCache();
+		cached.cx = cx;
+		cached.cy = cy;
+		cached.radius = radius;
+		cached.accentColor = accentColor;
+		cached.alpha = alpha;
+		cached.quadCount = batch.quadCount;
+		cached.coords = Arrays.copyOf(batch.coords, batch.quadCount * 8);
+		cached.colors = Arrays.copyOf(batch.colors, batch.quadCount * 4);
+		cached.minX = batch.minX;
+		cached.minY = batch.minY;
+		cached.maxX = batch.maxX;
+		cached.maxY = batch.maxY;
+		BLACK_HOLE_CACHE[blackHoleCacheCursor] = cached;
+		blackHoleCacheCursor = (blackHoleCacheCursor + 1) % BLACK_HOLE_CACHE.length;
+
+		Matrix3x2f poseSnapshot = new Matrix3x2f(graphics.pose());
+		ScreenRectangle bounds = new ScreenRectangle(
+			(int) Math.floor(cached.minX) - 1,
+			(int) Math.floor(cached.minY) - 1,
+			Math.max(1, (int) Math.ceil(cached.maxX - cached.minX) + 2),
+			Math.max(1, (int) Math.ceil(cached.maxY - cached.minY) + 2)
+		).transformMaxBounds(poseSnapshot);
+		((GuiGraphicsExtractorAccessor) graphics).magnetic$getGuiRenderState().addGuiElement(
+			new QuadBatchRenderState(poseSnapshot, cached.coords, cached.colors, cached.quadCount, bounds, currentScissor())
+		);
+	}
+
+	/**
+	 * Quad batch for untextured vector effects (black hole, waves, particles, logo).
+	 */
+	public static final class QuadBatch {
+		private float[] coords;
+		private int[] colors;
+		private int quadCount;
+		private float minX = Float.POSITIVE_INFINITY;
+		private float minY = Float.POSITIVE_INFINITY;
+		private float maxX = Float.NEGATIVE_INFINITY;
+		private float maxY = Float.NEGATIVE_INFINITY;
+
+		public QuadBatch(int initialQuadCapacity) {
+			int cap = Math.max(16, initialQuadCapacity);
+			this.coords = new float[cap * 8];
+			this.colors = new int[cap * 4];
+		}
+
+		public void rect(float x0, float y0, float x1, float y1, int color) {
+			quad(x0, y0, color, x0, y1, color, x1, y1, color, x1, y0, color);
+		}
+
+		public void triangle(float x0, float y0, int c0, float x1, float y1, int c1, float x2, float y2, int c2) {
+			quad(x0, y0, c0, x1, y1, c1, x2, y2, c2, x2, y2, c2);
+		}
+
+		public void quad(float x0, float y0, int c0, float x1, float y1, int c1,
+						 float x2, float y2, int c2, float x3, float y3, int c3) {
+			ensureCapacity(this.quadCount + 1);
+			int ci = this.quadCount * 8;
+			this.coords[ci] = x0;
+			this.coords[ci + 1] = y0;
+			this.coords[ci + 2] = x1;
+			this.coords[ci + 3] = y1;
+			this.coords[ci + 4] = x2;
+			this.coords[ci + 5] = y2;
+			this.coords[ci + 6] = x3;
+			this.coords[ci + 7] = y3;
+
+			int li = this.quadCount * 4;
+			this.colors[li] = c0;
+			this.colors[li + 1] = c1;
+			this.colors[li + 2] = c2;
+			this.colors[li + 3] = c3;
+			this.quadCount++;
+
+			updateBounds(x0, y0);
+			updateBounds(x1, y1);
+			updateBounds(x2, y2);
+			updateBounds(x3, y3);
+		}
+
+		private void updateBounds(float x, float y) {
+			if (x < this.minX) this.minX = x;
+			if (y < this.minY) this.minY = y;
+			if (x > this.maxX) this.maxX = x;
+			if (y > this.maxY) this.maxY = y;
+		}
+
+		private void ensureCapacity(int needed) {
+			int cap = this.colors.length / 4;
+			if (needed <= cap) {
+				return;
+			}
+			int newCap = Math.max(needed, cap * 2);
+			this.coords = Arrays.copyOf(this.coords, newCap * 8);
+			this.colors = Arrays.copyOf(this.colors, newCap * 4);
+		}
+
+		public void submit(GuiGraphicsExtractor graphics) {
+			if (this.quadCount == 0) {
+				return;
+			}
+			Matrix3x2f poseSnapshot = new Matrix3x2f(graphics.pose());
+			int bx = (int) Math.floor(this.minX) - 1;
+			int by = (int) Math.floor(this.minY) - 1;
+			int bw = (int) Math.ceil(this.maxX - this.minX) + 2;
+			int bh = (int) Math.ceil(this.maxY - this.minY) + 2;
+			ScreenRectangle bounds = new ScreenRectangle(bx, by, Math.max(1, bw), Math.max(1, bh))
+				.transformMaxBounds(poseSnapshot);
+
+			float[] finalCoords = Arrays.copyOf(this.coords, this.quadCount * 8);
+			int[] finalColors = Arrays.copyOf(this.colors, this.quadCount * 4);
+
+			((GuiGraphicsExtractorAccessor) graphics).magnetic$getGuiRenderState().addGuiElement(
+				new QuadBatchRenderState(poseSnapshot, finalCoords, finalColors, this.quadCount, bounds, currentScissor())
+			);
+		}
+	}
+
+	private record QuadBatchRenderState(
+		Matrix3x2fc pose,
+		float[] coords,
+		int[] colors,
+		int quadCount,
+		ScreenRectangle bounds,
+		ScreenRectangle scissorArea
+	) implements GuiElementRenderState {
+		@Override
+		public void buildVertices(VertexConsumer consumer) {
+			for (int i = 0; i < this.quadCount; i++) {
+				int ci = i * 8;
+				int li = i * 4;
+				consumer.addVertexWith2DPose(this.pose, this.coords[ci], this.coords[ci + 1]).setColor(this.colors[li]);
+				consumer.addVertexWith2DPose(this.pose, this.coords[ci + 2], this.coords[ci + 3]).setColor(this.colors[li + 1]);
+				consumer.addVertexWith2DPose(this.pose, this.coords[ci + 4], this.coords[ci + 5]).setColor(this.colors[li + 2]);
+				consumer.addVertexWith2DPose(this.pose, this.coords[ci + 6], this.coords[ci + 7]).setColor(this.colors[li + 3]);
+			}
+		}
+
+		@Override
+		public RenderPipeline pipeline() {
+			return RenderPipelines.GUI;
+		}
+
+		@Override
+		public TextureSetup textureSetup() {
+			return TextureSetup.noTexture();
+		}
+	}
+
+	private record TexturedNineSliceRenderState(
+		Matrix3x2fc pose,
+		TextureSetup textureSetup,
+		float[] coords,
+		float[] uvs,
+		int quadCount,
+		int color,
+		ScreenRectangle bounds,
+		ScreenRectangle scissorArea
+	) implements GuiElementRenderState {
+		@Override
+		public void buildVertices(VertexConsumer consumer) {
+			for (int i = 0; i < this.quadCount; i++) {
+				int ci = i * 8;
+				consumer.addVertexWith2DPose(this.pose, this.coords[ci], this.coords[ci + 1])
+					.setUv(this.uvs[ci], this.uvs[ci + 1]).setColor(this.color);
+				consumer.addVertexWith2DPose(this.pose, this.coords[ci + 2], this.coords[ci + 3])
+					.setUv(this.uvs[ci + 2], this.uvs[ci + 3]).setColor(this.color);
+				consumer.addVertexWith2DPose(this.pose, this.coords[ci + 4], this.coords[ci + 5])
+					.setUv(this.uvs[ci + 4], this.uvs[ci + 5]).setColor(this.color);
+				consumer.addVertexWith2DPose(this.pose, this.coords[ci + 6], this.coords[ci + 7])
+					.setUv(this.uvs[ci + 6], this.uvs[ci + 7]).setColor(this.color);
+			}
+		}
+
+		@Override
+		public RenderPipeline pipeline() {
+			return RenderPipelines.GUI_TEXTURED;
+		}
+	}
+
+	private record RoundedGlassRenderState(
+		Matrix3x2fc pose,
+		TextureSetup textureSetup,
+		float[] coords,
+		float[] uvs,
+		float halfW,
+		float halfH,
+		int halfW16,
+		int halfH16,
+		int radius16,
+		int borderAlpha,
+		int glassTint,
+		ScreenRectangle bounds,
+		ScreenRectangle scissorArea
+	) implements GuiElementRenderState {
+		@Override
+		public void buildVertices(VertexConsumer consumer) {
+			float[] cornerU = {-1.0F, -1.0F, 1.0F, 1.0F};
+			float[] cornerV = {-1.0F, 1.0F, 1.0F, -1.0F};
+			for (int v = 0; v < 4; v++) {
+				int ci = v * 2;
+				consumer.addVertexWith2DPose(this.pose, this.coords[ci], this.coords[ci + 1])
+					.setUv(cornerU[v], cornerV[v])
+					.setColor(this.glassTint)
+					.setUv1(this.halfW16, this.halfH16)
+					.setUv2(this.radius16, this.borderAlpha);
+			}
+		}
+
+		@Override
+		public RenderPipeline pipeline() {
+			return ROUNDED_GLASS_PIPELINE;
+		}
+	}
+}
