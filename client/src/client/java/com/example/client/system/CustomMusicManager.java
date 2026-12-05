@@ -289,12 +289,32 @@ public final class CustomMusicManager {
 		}
 	}
 
+	private static volatile @Nullable MusicZone lastPolledZone = null;
+
+	/**
+	 * Updates biome/dimension music zone detection on the client tick thread (every 20 ticks)
+	 * instead of every rendered frame.
+	 */
+	public static synchronized void tickZoneUpdate(@Nullable Minecraft mc) {
+		if (!isModuleEnabled() || mc == null || mc.level == null || mc.player == null) {
+			return;
+		}
+		lastPolledZone = detectZone(mc);
+	}
+
 	/**
 	 * Called once per rendered frame from GameRenderer so OpenAL streaming and crossfades run smoothly at monitor Hz.
 	 */
 	public static synchronized void renderFrameUpdate(@Nullable Minecraft mc) {
-		ensureInitialized();
 		MotionEngine.beginFrame();
+		if (!isModuleEnabled()) {
+			if (primaryChannel != null || !FADING_OUT.isEmpty()) {
+				fadeOutAll();
+				tickChannels(MotionEngine.deltaSeconds(), 0.0F);
+			}
+			return;
+		}
+		ensureInitialized();
 		float dt = MotionEngine.deltaSeconds();
 
 		boolean inWorld = mc != null && mc.level != null && mc.player != null;
@@ -304,6 +324,7 @@ public final class CustomMusicManager {
 			activeDetectedZone = null;
 			pendingDetectedZone = null;
 			pendingZoneTimerSec = 0.0F;
+			lastPolledZone = null;
 			if (primaryChannel != null || !FADING_OUT.isEmpty()) {
 				fadeOutAll();
 			}
@@ -311,15 +332,10 @@ public final class CustomMusicManager {
 			return;
 		}
 
-		// Update live dimension & biome readout even when paused/muted so the Settings tab always reflects location
-		MusicZone detected = detectZone(mc);
-
-		if (!isModuleEnabled()) {
-			if (primaryChannel != null) {
-				fadeOutAll();
-			}
-			tickChannels(dt, computeEffectiveVolume(mc));
-			return;
+		MusicZone detected = lastPolledZone;
+		if (detected == null) {
+			detected = detectZone(mc);
+			lastPolledZone = detected;
 		}
 
 		// Suppress vanilla Minecraft background music when in Tylko Custom mode

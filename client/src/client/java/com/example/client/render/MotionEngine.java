@@ -302,4 +302,49 @@ public final class MotionEngine {
 			return this.press.get();
 		}
 	}
+
+	/**
+	 * Critically/under-damped spring integrated with the shared frame delta (fixed 1/240 s substeps),
+	 * used for tactile press animations (keystrokes) where a tiny overshoot reads as "physical".
+	 */
+	public static final class Spring {
+		private static final float STEP = 1.0F / 240.0F;
+		private final float omega;
+		private final float zeta;
+		private float value;
+		private float velocity;
+		private float target;
+
+		public Spring(float initial, float omega, float zeta) {
+			this.value = initial;
+			this.target = initial;
+			this.omega = omega;
+			this.zeta = zeta;
+		}
+
+		public void setTarget(float target) {
+			this.target = target;
+		}
+
+		/** Advances the spring by this frame's delta; call once per rendered frame. */
+		public float update() {
+			float remaining = Math.min(currentDeltaSec, 0.05F);
+			while (remaining > 1.0E-6F) {
+				float h = Math.min(STEP, remaining);
+				float accel = -2.0F * this.zeta * this.omega * this.velocity - this.omega * this.omega * (this.value - this.target);
+				this.velocity += accel * h;
+				this.value += this.velocity * h;
+				remaining -= h;
+			}
+			if (Math.abs(this.value - this.target) < 1.0E-4F && Math.abs(this.velocity) < 1.0E-3F) {
+				this.value = this.target;
+				this.velocity = 0.0F;
+			}
+			return this.value;
+		}
+
+		public float get() {
+			return this.value;
+		}
+	}
 }

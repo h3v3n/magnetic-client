@@ -34,6 +34,7 @@ export interface Profile {
   created_at: number;
   custom_client_jar: string | null;
   last_played?: number | null;
+  renderer_backend?: "opengl" | "vulkan";
 }
 
 export interface CosmeticPreset {

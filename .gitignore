@@ -56,3 +56,21 @@ lerna-debug.log*
 .project
 .DS_Store
 Thumbs.db
+
+# Release bundles / installers
+*.AppImage
+*.deb
+*.exe
+*.msi
+*.dmg
+
+# Local databases, user data & secrets
+*.db
+*.sqlite
+accounts.json
+profiles.json
+.env
+.env.*
+
+# Local AI assistant instructions (kept on the developer machine only)
+CLAUDE.md

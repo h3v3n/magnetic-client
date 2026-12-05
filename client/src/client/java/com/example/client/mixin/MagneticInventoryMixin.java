@@ -62,6 +62,7 @@ public abstract class MagneticInventoryMixin extends AbstractContainerScreen<Inv
 		float t = this.magnetic$popInAnim.get();
 		float scale = Mth.lerp(t, 0.94F, 1.0F);
 
+		graphics.nextStratum();
 		graphics.blurBeforeThisStratum();
 		int dimAlpha = Math.round(t * 116.0F);
 		graphics.fill(0, 0, this.width, this.height, (dimAlpha << 24) | 0x05060A);

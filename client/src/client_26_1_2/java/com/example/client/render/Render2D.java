@@ -40,9 +40,9 @@ public final class Render2D {
 	private static final float SDF_UV_CORNER = SDF_TEX_RADIUS / SDF_TEX_SIZE;
 	private static final float SDF_UV_FAR = 1.0F - SDF_UV_CORNER;
 
-	private static final Identifier FILL_TEX_ID = Identifier.fromNamespaceAndPath("modid", "textures/gui/magnetic_sdf_fill.png");
-	private static final Identifier OUTLINE_TEX_ID = Identifier.fromNamespaceAndPath("modid", "textures/gui/magnetic_sdf_outline.png");
-	private static final Identifier ROUNDED_GLASS_SHADER_ID = Identifier.fromNamespaceAndPath("modid", "core/rounded_glass");
+	private static final Identifier FILL_TEX_ID = Identifier.fromNamespaceAndPath("magnetic-client", "textures/gui/magnetic_sdf_fill.png");
+	private static final Identifier OUTLINE_TEX_ID = Identifier.fromNamespaceAndPath("magnetic-client", "textures/gui/magnetic_sdf_outline.png");
+	private static final Identifier ROUNDED_GLASS_SHADER_ID = Identifier.fromNamespaceAndPath("magnetic-client", "core/rounded_glass");
 
 	private static final VertexFormat ROUNDED_GLASS_FORMAT = VertexFormat.builder()
 		.add("Position", VertexFormatElement.POSITION)
@@ -52,15 +52,22 @@ public final class Render2D {
 		.add("UV2", VertexFormatElement.UV2)
 		.build();
 
-	private static final RenderPipeline ROUNDED_GLASS_PIPELINE = RenderPipeline.builder(RenderPipelines.GUI_TEXTURED_SNIPPET)
-		.withLocation(Identifier.fromNamespaceAndPath("modid", "pipeline/rounded_glass"))
-		.withVertexShader(ROUNDED_GLASS_SHADER_ID)
-		.withFragmentShader(ROUNDED_GLASS_SHADER_ID)
-		.withCull(false)
-		.withDepthStencilState(new DepthStencilState(CompareOp.ALWAYS_PASS, false))
-		.withColorTargetState(new ColorTargetState(BlendFunction.TRANSLUCENT))
-		.withVertexFormat(ROUNDED_GLASS_FORMAT, VertexFormat.Mode.QUADS)
-		.build();
+	private static RenderPipeline roundedGlassPipeline;
+
+	private static RenderPipeline getRoundedGlassPipeline() {
+		if (roundedGlassPipeline == null) {
+			roundedGlassPipeline = RenderPipeline.builder(RenderPipelines.GUI_TEXTURED_SNIPPET)
+				.withLocation(Identifier.fromNamespaceAndPath("magnetic-client", "pipeline/rounded_glass"))
+				.withVertexShader(ROUNDED_GLASS_SHADER_ID)
+				.withFragmentShader(ROUNDED_GLASS_SHADER_ID)
+				.withCull(false)
+				.withDepthStencilState(new DepthStencilState(CompareOp.ALWAYS_PASS, false))
+				.withColorTargetState(new ColorTargetState(BlendFunction.TRANSLUCENT))
+				.withVertexFormat(ROUNDED_GLASS_FORMAT, VertexFormat.Mode.QUADS)
+				.build();
+		}
+		return roundedGlassPipeline;
+	}
 
 	private static DynamicTexture fillTexture;
 	private static DynamicTexture outlineTexture;
@@ -376,24 +383,11 @@ public final class Render2D {
 		);
 	}
 
+	/** Unified Liquid Glass HUD widget background — see {@link com.example.client.modules.hud.HudGlass#background}. */
 	public static void drawHudWidgetBackground(GuiGraphicsExtractor graphics, com.example.client.modules.MagneticModules.ModuleId id,
 											   float x, float y, float width, float height, float radius, int accent) {
-		var st = com.example.client.modules.MagneticModules.state(id);
-		if (!st.showBackground) {
-			return;
-		}
-		int borderCol = (st.accentColor & 0x00FFFFFF) != 0
-			? withAlpha(accent, 90)
-			: 0x18FFFFFF;
-		boolean canBlur = st.useBlur
-			&& com.example.client.modules.MagneticModules.config().hudRealTimeBlur
-			&& !com.example.client.modules.compat.OptimizationCompat.isIrisShaderActive()
-			&& MagneticBlurRenderer.getInstance().getBlurTextureView(false) != null;
-		if (canBlur) {
-			drawFrostedGlassPanel(graphics, x, y, width, height, radius, 0x8F09090D, borderCol, false);
-		} else {
-			drawRoundedPanel(graphics, x, y, width, height, radius, 0xA609090D, borderCol);
-		}
+		com.example.client.modules.hud.HudGlass.background(graphics, id, x, y, width, height,
+			Math.max(com.example.client.modules.hud.HudGlass.RADIUS_PILL, Math.min(radius + 2.0F, com.example.client.modules.hud.HudGlass.RADIUS_CARD)), accent);
 	}
 
 	public static void drawLine(GuiGraphicsExtractor graphics, float x0, float y0, float x1, float y1, float thickness, int color) {
@@ -422,9 +416,80 @@ public final class Render2D {
 		if (radius <= 0.25F || (color >>> 24) == 0) {
 			return;
 		}
-		QuadBatch batch = new QuadBatch(28);
-		addDisc(batch, cx, cy, radius, color, color, 24);
-		batch.submit(graphics);
+		// No per-call vertex arrays: the render state generates the 24-segment disc (+1 px AA fringe)
+		// from a shared sin/cos table when the GUI is built.
+		Matrix3x2f poseSnapshot = new Matrix3x2f(graphics.pose());
+		float outer = radius + 1.0F;
+		ScreenRectangle bounds = new ScreenRectangle(
+			(int) Math.floor(cx - outer) - 1,
+			(int) Math.floor(cy - outer) - 1,
+			Math.max(1, (int) Math.ceil(outer * 2.0F) + 2),
+			Math.max(1, (int) Math.ceil(outer * 2.0F) + 2)
+		).transformMaxBounds(poseSnapshot);
+		((GuiGraphicsExtractorAccessor) graphics).magnetic$getGuiRenderState().addGuiElement(
+			new DiscRenderState(poseSnapshot, cx, cy, radius, color, bounds, currentScissor())
+		);
+	}
+
+	private static final int DISC_SEGMENTS = 24;
+	private static final float[] DISC_COS = new float[DISC_SEGMENTS + 1];
+	private static final float[] DISC_SIN = new float[DISC_SEGMENTS + 1];
+
+	static {
+		for (int i = 0; i <= DISC_SEGMENTS; i++) {
+			double a = Math.PI * 2.0 * i / DISC_SEGMENTS;
+			DISC_COS[i] = (float) Math.cos(a);
+			DISC_SIN[i] = (float) Math.sin(a);
+		}
+	}
+
+	/** Same geometry as {@link #addDisc} with a uniform colour, built lazily (zero arrays per call). */
+	private record DiscRenderState(
+		Matrix3x2fc pose,
+		float cx,
+		float cy,
+		float radius,
+		int color,
+		ScreenRectangle bounds,
+		ScreenRectangle scissorArea
+	) implements GuiElementRenderState {
+		@Override
+		public void buildVertices(VertexConsumer consumer) {
+			int edge = this.color;
+			int transparent = edge & 0x00FFFFFF;
+			float r = this.radius;
+			float outerR = r + 1.0F;
+			for (int i = 0; i < DISC_SEGMENTS; i++) {
+				float cos0 = DISC_COS[i];
+				float sin0 = DISC_SIN[i];
+				float cos1 = DISC_COS[i + 1];
+				float sin1 = DISC_SIN[i + 1];
+				float x0 = this.cx + cos0 * r;
+				float y0 = this.cy + sin0 * r;
+				float x1 = this.cx + cos1 * r;
+				float y1 = this.cy + sin1 * r;
+				// triangle (centre, p1, p0) emitted as a degenerate quad – identical to QuadBatch.triangle
+				consumer.addVertexWith2DPose(this.pose, this.cx, this.cy).setColor(edge);
+				consumer.addVertexWith2DPose(this.pose, x1, y1).setColor(edge);
+				consumer.addVertexWith2DPose(this.pose, x0, y0).setColor(edge);
+				consumer.addVertexWith2DPose(this.pose, x0, y0).setColor(edge);
+				// anti-aliasing fringe
+				consumer.addVertexWith2DPose(this.pose, x1, y1).setColor(edge);
+				consumer.addVertexWith2DPose(this.pose, this.cx + cos1 * outerR, this.cy + sin1 * outerR).setColor(transparent);
+				consumer.addVertexWith2DPose(this.pose, this.cx + cos0 * outerR, this.cy + sin0 * outerR).setColor(transparent);
+				consumer.addVertexWith2DPose(this.pose, x0, y0).setColor(edge);
+			}
+		}
+
+		@Override
+		public RenderPipeline pipeline() {
+			return RenderPipelines.GUI;
+		}
+
+		@Override
+		public TextureSetup textureSetup() {
+			return TextureSetup.noTexture();
+		}
 	}
 
 	public static void drawCircleOutline(GuiGraphicsExtractor graphics, float cx, float cy, float radius, float thickness, int color) {
@@ -447,8 +512,102 @@ public final class Render2D {
 		if (submitRoundedGlassPanel(graphics, x, y, width, height, r, glassTint, borderColor, strongBlur)) {
 			return;
 		}
+		if (glassOpacity < 0.999F) {
+			glassTint = multiplyAlpha(glassTint, glassOpacity);
+			borderColor = multiplyAlpha(borderColor, glassOpacity);
+		}
 		drawRoundedPanel(graphics, x, y, width, height, r, glassTint, borderColor);
 		BlurRenderer.drawFrostedOverlay(graphics, x, y, width, height, r);
+	}
+
+	private static boolean loggedVulkanBlurDraw = false;
+
+	private static void submitVulkanClippedBlurPanel(GuiGraphicsExtractor graphics, float x, float y,
+													 float width, float height, float radius, boolean strongBlur) {
+		GpuTextureView blurred = MagneticBlurRenderer.getInstance().getBlurTextureView(strongBlur);
+		if (blurred == null) {
+			return;
+		}
+		if (!loggedVulkanBlurDraw) {
+			loggedVulkanBlurDraw = true;
+			org.slf4j.LoggerFactory.getLogger("MagneticRender2D").info(
+				"[Magnetic] submitVulkanClippedBlurPanel active (texture={}x{})",
+				blurred.getWidth(0), blurred.getHeight(0)
+			);
+		}
+		float inset = Math.min(2.5F, Math.max(1.0F, radius * 0.25F));
+		float bx = x + inset;
+		float by = y + inset;
+		float bw = width - inset * 2.0F;
+		float bh = height - inset * 2.0F;
+		if (bw <= 1.0F || bh <= 1.0F) {
+			return;
+		}
+		Minecraft mc = Minecraft.getInstance();
+		float sw = Math.max(1.0F, mc.getWindow().getGuiScaledWidth());
+		float sh = Math.max(1.0F, mc.getWindow().getGuiScaledHeight());
+		Matrix3x2f pose = new Matrix3x2f(graphics.pose());
+		float sx0 = pose.m00() * bx + pose.m10() * by + pose.m20();
+		float sy0 = pose.m01() * bx + pose.m11() * by + pose.m21();
+		float sx1 = pose.m00() * (bx + bw) + pose.m10() * (by + bh) + pose.m20();
+		float sy1 = pose.m01() * (bx + bw) + pose.m11() * (by + bh) + pose.m21();
+		float u0 = Math.max(0.0F, Math.min(1.0F, sx0 / sw));
+		float u1 = Math.max(0.0F, Math.min(1.0F, sx1 / sw));
+		float v0 = 1.0F - Math.max(0.0F, Math.min(1.0F, sy0 / sh));
+		float v1 = 1.0F - Math.max(0.0F, Math.min(1.0F, sy1 / sh));
+		drawTexturedRectUv(graphics, blurred, bx, by, bw, bh, u0, v0, u1, v1, 0xFFFFFFFF);
+	}
+
+	private static float cursorPosX = -10000.0F;
+	private static float cursorPosY = -10000.0F;
+
+	public static void setCursorPos(float mx, float my) {
+		cursorPosX = mx;
+		cursorPosY = my;
+	}
+
+	public static void drawCursorRevealGlow(GuiGraphicsExtractor graphics, float x, float y, float width, float height,
+											float radius, float strength) {
+		drawCursorRevealGlow(graphics, x, y, width, height, radius, cursorPosX, cursorPosY, strength);
+	}
+
+	public static void drawCursorRevealGlow(GuiGraphicsExtractor graphics, float x, float y, float width, float height,
+											float radius, float mouseX, float mouseY, float strength) {
+		if (width <= 2.0F || height <= 2.0F || strength <= 0.01F || mouseX < -5000.0F) {
+			return;
+		}
+		float dx = mouseX < x ? (x - mouseX) : (mouseX > x + width ? (mouseX - (x + width)) : 0.0F);
+		float dy = mouseY < y ? (y - mouseY) : (mouseY > y + height ? (mouseY - (y + height)) : 0.0F);
+		float edgeDist = (float) Math.hypot(dx, dy);
+		if (edgeDist >= 18.0F) {
+			return;
+		}
+		float prox = 1.0F - (edgeDist / 18.0F);
+		int alphaByte = Math.max(0, Math.min(72, Math.round(255.0F * 0.16F * strength * prox)));
+		if (alphaByte <= 1) {
+			return;
+		}
+		float inset = Math.min(2.0F, Math.max(0.5F, radius * 0.18F));
+		pushScissor(graphics, x + inset, y + inset, Math.max(1.0F, width - inset * 2.0F), Math.max(1.0F, height - inset * 2.0F));
+		float glowR = Math.max(26.0F, Math.min(Math.max(width, height) * 0.85F, 92.0F));
+		QuadBatch batch = new QuadBatch(24);
+		addDisc(batch, mouseX, mouseY, glowR, (alphaByte << 24) | 0xFFFFFF, 0x00FFFFFF, 24);
+		batch.submit(graphics);
+		popScissor(graphics);
+	}
+
+	public static void fillGradientHorizontal(GuiGraphicsExtractor graphics, float x, float y, float width, float height, int leftColor, int rightColor) {
+		if (width <= 0.0F || height <= 0.0F) {
+			return;
+		}
+		QuadBatch batch = new QuadBatch(1);
+		batch.quad(
+			x, y, leftColor,
+			x, y + height, leftColor,
+			x + width, y + height, rightColor,
+			x + width, y, rightColor
+		);
+		batch.submit(graphics);
 	}
 
 	public static void fillGradientVertical(GuiGraphicsExtractor graphics, float x, float y, float width, float height, int topColor, int bottomColor) {
@@ -487,21 +646,193 @@ public final class Render2D {
 		batch.submit(graphics);
 	}
 
-	private static boolean submitRoundedGlassPanel(GuiGraphicsExtractor graphics, float x, float y, float width, float height,
-												 float radius, int glassTint, int borderColor, boolean strongBlur) {
-		GpuTextureView blurred = MagneticBlurRenderer.getInstance().getBlurTextureView(strongBlur);
+	/**
+	 * Frosted glass panel deformed along Y by per-column lift samples (positive = upward).
+	 * {@code liftSamples[i]} is the lift at {@code x + width * i / (liftSamples.length - 1)}.
+	 * The rounded_glass SDF is evaluated in the undeformed local space, so rounded corners and the
+	 * 1px border stay pixel-perfect on the curve, while the blurred backdrop is sampled at the real
+	 * (deformed) screen position. Works identically under OpenGL and VulkanMod.
+	 */
+	public static void drawFrostedGlassPanelWarped(GuiGraphicsExtractor graphics, float x, float y, float width, float height,
+												   float radius, int glassTint, int borderColor, float[] liftSamples) {
+		if (width <= 0.0F || height <= 0.0F) {
+			return;
+		}
+		if (liftSamples == null || liftSamples.length < 2) {
+			drawFrostedGlassPanel(graphics, x, y, width, height, radius, glassTint, borderColor, true);
+			return;
+		}
+		float minLift = Float.MAX_VALUE;
+		float maxLift = -Float.MAX_VALUE;
+		for (float l : liftSamples) {
+			minLift = Math.min(minLift, l);
+			maxLift = Math.max(maxLift, l);
+		}
+		if (maxLift - minLift < 0.02F) {
+			drawFrostedGlassPanel(graphics, x, y - (minLift + maxLift) * 0.5F, width, height, radius, glassTint, borderColor, true);
+			return;
+		}
+		float r = Math.max(1.0F, Math.min(radius, Math.min(width, height) * 0.5F));
+		if (submitWarpedGlassPanel(graphics, x, y, width, height, r, glassTint, borderColor, liftSamples, minLift, maxLift)) {
+			return;
+		}
+		// Fallback (no custom pipeline / blur texture): scissored vertical strips of the flat panel.
+		int cols = liftSamples.length - 1;
+		float colW = width / cols;
+		for (int i = 0; i < cols; i++) {
+			float sx0 = (float) Math.floor(x + colW * i);
+			float sx1 = i == cols - 1 ? (float) Math.ceil(x + width) : (float) Math.floor(x + colW * (i + 1));
+			if (sx1 <= sx0) {
+				continue;
+			}
+			float lift = (liftSamples[i] + liftSamples[i + 1]) * 0.5F;
+			pushScissor(graphics, sx0, y - maxLift - 2.0F, sx1 - sx0, height + (maxLift - minLift) + 4.0F);
+			drawRoundedPanel(graphics, x, y - lift, width, height, r, glassTint, borderColor);
+			BlurRenderer.drawFrostedOverlay(graphics, x, y - lift, width, height, r);
+			popScissor(graphics);
+		}
+	}
+
+	private static boolean submitWarpedGlassPanel(GuiGraphicsExtractor graphics, float x, float y, float width, float height,
+												  float radius, int glassTint, int borderColor, float[] lifts,
+												  float minLift, float maxLift) {
+		if (getRoundedGlassPipeline() == null) {
+			return false;
+		}
+		GpuTextureView blurred = MagneticBlurRenderer.getInstance().getBlurTextureView(true);
 		if (blurred == null) {
 			return false;
 		}
-		Minecraft mc = Minecraft.getInstance();
-		float screenW = Math.max(1.0F, mc.getWindow().getGuiScaledWidth());
-		float screenH = Math.max(1.0F, mc.getWindow().getGuiScaledHeight());
 		float halfW = width * 0.5F;
 		float halfH = height * 0.5F;
 		int halfW16 = Math.max(1, Math.min(32767, Math.round(halfW * 16.0F)));
 		int halfH16 = Math.max(1, Math.min(32767, Math.round(halfH * 16.0F)));
-		int radius16 = Math.max(1, Math.min(32767, Math.round(radius * 16.0F)));
+		int radius16 = encodeGlassRadius(radius);
 		int borderAlpha = (borderColor >>> 24) & 0xFF;
+		if (com.example.client.modules.compat.OptimizationCompat.isVulkanModActive()) {
+			borderAlpha += 1000;
+		}
+
+		Matrix3x2f poseSnapshot = new Matrix3x2f(graphics.pose());
+		float top = y - maxLift;
+		float span = height + (maxLift - minLift);
+		ScreenRectangle bounds = new ScreenRectangle(
+			(int) Math.floor(x) - 1,
+			(int) Math.floor(top) - 1,
+			(int) Math.ceil(width) + 2,
+			(int) Math.ceil(span) + 2
+		).transformMaxBounds(poseSnapshot);
+
+		int cols = lifts.length - 1;
+		float[] coords = new float[cols * 8];
+		float[] locals = new float[cols * 8];
+		fillWarpedMesh(coords, locals, x, y, width, height, lifts);
+
+		TextureSetup texSetup;
+		if (blurred == cachedBlurView && cachedBlurTexSetup != null) {
+			texSetup = cachedBlurTexSetup;
+		} else {
+			texSetup = TextureSetup.singleTexture(
+				blurred,
+				RenderSystem.getSamplerCache().getClampToEdge(FilterMode.LINEAR)
+			);
+			cachedBlurView = blurred;
+			cachedBlurTexSetup = texSetup;
+		}
+		BlurRegionTracker.note(bounds.left(), bounds.top(), bounds.width(), bounds.height(), true);
+		((GuiGraphicsExtractorAccessor) graphics).magnetic$getGuiRenderState().addGuiElement(
+			new WarpedGlassRenderState(
+				poseSnapshot, texSetup, coords, locals, cols * 4,
+				halfW16, halfH16, radius16, borderAlpha, glassTint,
+				bounds, currentScissor()
+			)
+		);
+		return true;
+	}
+
+	/**
+	 * Fills a column-strip quad mesh (TL, BL, BR, TR per column) whose vertices are lifted per sample,
+	 * with normalized [-1, 1] local coordinates of the undeformed rectangle.
+	 */
+	private static void fillWarpedMesh(float[] coords, float[] locals, float x, float y, float width, float height, float[] lifts) {
+		int cols = lifts.length - 1;
+		for (int i = 0; i < cols; i++) {
+			float t0 = (float) i / cols;
+			float t1 = (float) (i + 1) / cols;
+			float x0 = x + width * t0;
+			float x1 = x + width * t1;
+			float l0 = lifts[i];
+			float l1 = lifts[i + 1];
+			float u0 = -1.0F + 2.0F * t0;
+			float u1 = -1.0F + 2.0F * t1;
+			int o = i * 8;
+			coords[o] = x0;          coords[o + 1] = y - l0;
+			coords[o + 2] = x0;      coords[o + 3] = y + height - l0;
+			coords[o + 4] = x1;      coords[o + 5] = y + height - l1;
+			coords[o + 6] = x1;      coords[o + 7] = y - l1;
+			locals[o] = u0;          locals[o + 1] = -1.0F;
+			locals[o + 2] = u0;      locals[o + 3] = 1.0F;
+			locals[o + 4] = u1;      locals[o + 5] = 1.0F;
+			locals[o + 6] = u1;      locals[o + 7] = -1.0F;
+		}
+	}
+
+	// ── Whole-panel glass opacity (for fade-in / fade-out of frosted glass) ──
+	// Encoded in the high bits of UV2.x (radius16): radius16 + transparencyStep * 2048, 16 steps.
+	private static final float[] GLASS_OPACITY_STACK = new float[16];
+	private static int glassOpacityDepth = 0;
+	private static float glassOpacity = 1.0F;
+
+	/** Multiplies the opacity of every frosted glass panel drawn until the matching {@link #popGlassOpacity()}. */
+	public static void pushGlassOpacity(float opacity) {
+		if (glassOpacityDepth < GLASS_OPACITY_STACK.length) {
+			GLASS_OPACITY_STACK[glassOpacityDepth] = glassOpacity;
+		}
+		glassOpacityDepth++;
+		glassOpacity = Math.max(0.0F, Math.min(1.0F, glassOpacity * opacity));
+	}
+
+	public static void popGlassOpacity() {
+		if (glassOpacityDepth <= 0) {
+			return;
+		}
+		glassOpacityDepth--;
+		glassOpacity = glassOpacityDepth < GLASS_OPACITY_STACK.length ? GLASS_OPACITY_STACK[glassOpacityDepth] : 1.0F;
+	}
+
+	public static float currentGlassOpacity() {
+		return glassOpacity;
+	}
+
+	private static int encodeGlassRadius(float radius) {
+		int r16 = Math.max(1, Math.min(2047, Math.round(radius * 16.0F)));
+		int transparency = Math.round((1.0F - glassOpacity) * 15.0F);
+		return r16 + Math.max(0, Math.min(15, transparency)) * 2048;
+	}
+
+	private static final float[] GLASS_CORNER_U = {-1.0F, -1.0F, 1.0F, 1.0F};
+	private static final float[] GLASS_CORNER_V = {-1.0F, 1.0F, 1.0F, -1.0F};
+	private static GpuTextureView cachedBlurView;
+	private static TextureSetup cachedBlurTexSetup;
+
+	private static boolean submitRoundedGlassPanel(GuiGraphicsExtractor graphics, float x, float y, float width, float height,
+												 float radius, int glassTint, int borderColor, boolean strongBlur) {
+		if (getRoundedGlassPipeline() == null) {
+			return false;
+		}
+		GpuTextureView blurred = MagneticBlurRenderer.getInstance().getBlurTextureView(strongBlur);
+		if (blurred == null) {
+			return false;
+		}
+		float halfW = width * 0.5F;
+		float halfH = height * 0.5F;
+		int halfW16 = Math.max(1, Math.min(32767, Math.round(halfW * 16.0F)));
+		int halfH16 = Math.max(1, Math.min(32767, Math.round(halfH * 16.0F)));
+		int radius16 = encodeGlassRadius(radius);
+		int borderAlpha = (borderColor >>> 24) & 0xFF;
+		if (com.example.client.modules.compat.OptimizationCompat.isVulkanModActive()) {
+			borderAlpha += 1000;
+		}
 
 		Matrix3x2f poseSnapshot = new Matrix3x2f(graphics.pose());
 		ScreenRectangle bounds = new ScreenRectangle(
@@ -517,31 +848,27 @@ public final class Render2D {
 			x + width, y + height,
 			x + width, y
 		};
-		float[] uvs = new float[8];
-		setUvFromPose(uvs, 0, x, y, poseSnapshot, screenW, screenH);
-		setUvFromPose(uvs, 2, x, y + height, poseSnapshot, screenW, screenH);
-		setUvFromPose(uvs, 4, x + width, y + height, poseSnapshot, screenW, screenH);
-		setUvFromPose(uvs, 6, x + width, y, poseSnapshot, screenW, screenH);
 
-		TextureSetup texSetup = TextureSetup.singleTexture(
-			blurred,
-			RenderSystem.getSamplerCache().getClampToEdge(FilterMode.LINEAR)
-		);
+		TextureSetup texSetup;
+		if (blurred == cachedBlurView && cachedBlurTexSetup != null) {
+			texSetup = cachedBlurTexSetup;
+		} else {
+			texSetup = TextureSetup.singleTexture(
+				blurred,
+				RenderSystem.getSamplerCache().getClampToEdge(FilterMode.LINEAR)
+			);
+			cachedBlurView = blurred;
+			cachedBlurTexSetup = texSetup;
+		}
+		BlurRegionTracker.note(bounds.left(), bounds.top(), bounds.width(), bounds.height(), strongBlur);
 		((GuiGraphicsExtractorAccessor) graphics).magnetic$getGuiRenderState().addGuiElement(
 			new RoundedGlassRenderState(
-				poseSnapshot, texSetup, coords, uvs,
-				halfW, halfH, halfW16, halfH16, radius16, borderAlpha, glassTint,
+				poseSnapshot, texSetup, coords,
+				halfW16, halfH16, radius16, borderAlpha, glassTint,
 				bounds, currentScissor()
 			)
 		);
 		return true;
-	}
-
-	private static void setUvFromPose(float[] uvs, int offset, float lx, float ly, Matrix3x2f pose, float sw, float sh) {
-		float sx = pose.m00() * lx + pose.m10() * ly + pose.m20();
-		float sy = pose.m01() * lx + pose.m11() * ly + pose.m21();
-		uvs[offset] = sx / sw;
-		uvs[offset + 1] = 1.0F - (sy / sh);
 	}
 
 	private static void submitNineSlice(GuiGraphicsExtractor graphics, DynamicTexture texture,
@@ -976,8 +1303,12 @@ public final class Render2D {
 			ScreenRectangle bounds = new ScreenRectangle(bx, by, Math.max(1, bw), Math.max(1, bh))
 				.transformMaxBounds(poseSnapshot);
 
-			float[] finalCoords = Arrays.copyOf(this.coords, this.quadCount * 8);
-			int[] finalColors = Arrays.copyOf(this.colors, this.quadCount * 4);
+			float[] finalCoords = (this.quadCount * 8 == this.coords.length)
+				? this.coords
+				: Arrays.copyOf(this.coords, this.quadCount * 8);
+			int[] finalColors = (this.quadCount * 4 == this.colors.length)
+				? this.colors
+				: Arrays.copyOf(this.colors, this.quadCount * 4);
 
 			((GuiGraphicsExtractorAccessor) graphics).magnetic$getGuiRenderState().addGuiElement(
 				new QuadBatchRenderState(poseSnapshot, finalCoords, finalColors, this.quadCount, bounds, currentScissor())
@@ -1047,13 +1378,12 @@ public final class Render2D {
 		}
 	}
 
-	private record RoundedGlassRenderState(
+	private record WarpedGlassRenderState(
 		Matrix3x2fc pose,
 		TextureSetup textureSetup,
 		float[] coords,
-		float[] uvs,
-		float halfW,
-		float halfH,
+		float[] locals,
+		int vertexCount,
 		int halfW16,
 		int halfH16,
 		int radius16,
@@ -1064,12 +1394,10 @@ public final class Render2D {
 	) implements GuiElementRenderState {
 		@Override
 		public void buildVertices(VertexConsumer consumer) {
-			float[] cornerU = {-1.0F, -1.0F, 1.0F, 1.0F};
-			float[] cornerV = {-1.0F, 1.0F, 1.0F, -1.0F};
-			for (int v = 0; v < 4; v++) {
+			for (int v = 0; v < this.vertexCount; v++) {
 				int ci = v * 2;
 				consumer.addVertexWith2DPose(this.pose, this.coords[ci], this.coords[ci + 1])
-					.setUv(cornerU[v], cornerV[v])
+					.setUv(this.locals[ci], this.locals[ci + 1])
 					.setColor(this.glassTint)
 					.setUv1(this.halfW16, this.halfH16)
 					.setUv2(this.radius16, this.borderAlpha);
@@ -1078,7 +1406,37 @@ public final class Render2D {
 
 		@Override
 		public RenderPipeline pipeline() {
-			return ROUNDED_GLASS_PIPELINE;
+			return getRoundedGlassPipeline();
+		}
+	}
+
+	private record RoundedGlassRenderState(
+		Matrix3x2fc pose,
+		TextureSetup textureSetup,
+		float[] coords,
+		int halfW16,
+		int halfH16,
+		int radius16,
+		int borderAlpha,
+		int glassTint,
+		ScreenRectangle bounds,
+		ScreenRectangle scissorArea
+	) implements GuiElementRenderState {
+		@Override
+		public void buildVertices(VertexConsumer consumer) {
+			for (int v = 0; v < 4; v++) {
+				int ci = v * 2;
+				consumer.addVertexWith2DPose(this.pose, this.coords[ci], this.coords[ci + 1])
+					.setUv(GLASS_CORNER_U[v], GLASS_CORNER_V[v])
+					.setColor(this.glassTint)
+					.setUv1(this.halfW16, this.halfH16)
+					.setUv2(this.radius16, this.borderAlpha);
+			}
+		}
+
+		@Override
+		public RenderPipeline pipeline() {
+			return getRoundedGlassPipeline();
 		}
 	}
 }

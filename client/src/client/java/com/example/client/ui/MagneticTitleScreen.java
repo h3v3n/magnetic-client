@@ -96,10 +96,39 @@ public class MagneticTitleScreen extends Screen {
 	private float activeDockBtnX, activeDockBtnW;
 	private float accentBtnX, accentBtnW, accountBtnX, accountBtnW, dockTopY;
 	private boolean rotatingPlayer = false;
+	private boolean draggingPlayerModel = false;
 	private boolean customColorPickerOpen = false;
 	private int customColorR = 56, customColorG = 189, customColorB = 248;
 	private int draggingColorSlider = -1;
 	private float colorSliderX = 0.0F, colorSliderW = 1.0F;
+
+	// Arched dock: dt-driven damped spring (near-critical when bending up, soft bounce when flattening)
+	private static final float ARCH_OPEN_OMEGA = 17.0F;
+	private static final float ARCH_OPEN_ZETA = 0.86F;
+	private static final float ARCH_CLOSE_OMEGA = 15.0F;
+	private static final float ARCH_CLOSE_ZETA = 0.42F;
+	private static final float ARCH_PEAK_SPEED = 16.0F;
+	private static final int ARCH_MESH_COLS = 48;
+	private static final long SETTINGS_ARCH_DELAY_NS = 150_000_000L;
+	private float archValue = 0.0F;
+	private float archVelocity = 0.0F;
+	private float archTargetVal = 0.0F;
+	private long archLastNs = System.nanoTime();
+	private float archPeakX = -1.0F;
+	private float archPeakTargetX = -1.0F;
+	private float settingsBtnCenterX = -1.0F;
+	private float archFramePeakX = 0.0F;
+	private float archFrameHalfSpan = 1.0F;
+	private float archFrameAmp = 0.0F;
+	private boolean settingsOpenPending = false;
+	private boolean settingsArchHeld = false;
+	private long settingsOpenNs = 0L;
+
+	// Server / world launch zoom & white vignette transition (520ms)
+	private static final long LAUNCH_DURATION_NS = 520_000_000L;
+	private boolean launchingTransition = false;
+	private long launchStartNs = 0L;
+	private Runnable pendingLaunchAction = null;
 
 	public MagneticTitleScreen() {
 		super(Component.literal("Magnetic Client"));
@@ -115,8 +144,72 @@ public class MagneticTitleScreen extends Screen {
 		MprisMediaController.ensureStarted();
 		this.cachedAccounts = AccountManager.loadAccounts();
 		this.lastFrameNs = System.nanoTime();
+		this.archLastNs = System.nanoTime();
+		this.settingsOpenPending = false;
+		if (this.settingsArchHeld) {
+			// Returning from the settings screen: let the dock spring back to flat with a soft bounce.
+			this.settingsArchHeld = false;
+			if (this.activeView == ActiveView.MAIN) {
+				this.archTargetVal = 0.0F;
+			} else if (this.viewAnchorX[this.activeView.ordinal()] > 0.0F) {
+				this.archPeakTargetX = this.viewAnchorX[this.activeView.ordinal()];
+			}
+		}
 		if (this.activeOverlay != null) {
 			this.activeOverlay.onOpen(this);
+		}
+	}
+
+	/**
+	 * Bends the dock towards the Settings button, then opens the options screen once the arch is visible.
+	 */
+	private void beginOpenSettings() {
+		if (this.settingsOpenPending) {
+			return;
+		}
+		this.popoverMode = PopoverMode.NONE;
+		if (this.settingsBtnCenterX > 0.0F) {
+			if (this.archValue < 0.05F) {
+				this.archPeakX = this.settingsBtnCenterX;
+			}
+			this.archPeakTargetX = this.settingsBtnCenterX;
+		}
+		this.archTargetVal = 1.0F;
+		this.settingsOpenPending = true;
+		this.settingsArchHeld = true;
+		this.settingsOpenNs = System.nanoTime();
+	}
+
+	/**
+	 * Advances the arch spring with real frame delta (sub-stepped for stability at any frame rate)
+	 * and eases the peak X towards the clicked dock button.
+	 */
+	private void stepArchSpring() {
+		long now = System.nanoTime();
+		float dt = Mth.clamp((now - this.archLastNs) / 1_000_000_000.0F, 0.0F, 0.05F);
+		this.archLastNs = now;
+		boolean opening = this.archTargetVal > 0.5F;
+		float omega = opening ? ARCH_OPEN_OMEGA : ARCH_CLOSE_OMEGA;
+		float zeta = opening ? ARCH_OPEN_ZETA : ARCH_CLOSE_ZETA;
+		float remaining = dt;
+		while (remaining > 1.0E-6F) {
+			float h = Math.min(remaining, 1.0F / 240.0F);
+			float accel = -omega * omega * (this.archValue - this.archTargetVal) - 2.0F * zeta * omega * this.archVelocity;
+			this.archVelocity += accel * h;
+			this.archValue += this.archVelocity * h;
+			remaining -= h;
+		}
+		if (Math.abs(this.archValue - this.archTargetVal) < 1.0E-4F && Math.abs(this.archVelocity) < 1.0E-3F) {
+			this.archValue = this.archTargetVal;
+			this.archVelocity = 0.0F;
+		}
+		if (this.archPeakTargetX > 0.0F) {
+			if (this.archPeakX <= 0.0F) {
+				this.archPeakX = this.archPeakTargetX;
+			} else {
+				float k = 1.0F - (float) Math.exp(-ARCH_PEAK_SPEED * dt);
+				this.archPeakX += (this.archPeakTargetX - this.archPeakX) * k;
+			}
 		}
 	}
 
@@ -131,6 +224,10 @@ public class MagneticTitleScreen extends Screen {
 		if (this.activeOverlay != null) {
 			this.activeOverlay.tick();
 		}
+		if (this.settingsOpenPending && System.nanoTime() - this.settingsOpenNs >= SETTINGS_ARCH_DELAY_NS) {
+			this.settingsOpenPending = false;
+			com.example.client.compat.McCompat.setScreen(this.minecraft, new MagneticOptionsScreen(this));
+		}
 	}
 
 	@Override
@@ -139,6 +236,19 @@ public class MagneticTitleScreen extends Screen {
 			this.activeOverlay.onClose();
 		}
 		super.removed();
+	}
+
+	public void startLaunchTransition(Runnable action) {
+		if (action == null) {
+			return;
+		}
+		if (this.launchingTransition) {
+			return;
+		}
+		this.popoverMode = PopoverMode.NONE;
+		this.launchingTransition = true;
+		this.launchStartNs = System.nanoTime();
+		this.pendingLaunchAction = action;
 	}
 
 	public void switchView(ActiveView next) {
@@ -161,6 +271,17 @@ public class MagneticTitleScreen extends Screen {
 		}
 		this.activeView = next;
 		this.panelAnimProgress = 0.0F;
+		this.archTargetVal = (next != ActiveView.MAIN) ? 1.0F : 0.0F;
+		if (next != ActiveView.MAIN) {
+			float anchor = this.viewAnchorX[next.ordinal()];
+			if (anchor > 0.0F) {
+				// Bending up from flat: start the peak directly under the clicked button.
+				if (this.archValue < 0.05F) {
+					this.archPeakX = anchor;
+				}
+				this.archPeakTargetX = anchor;
+			}
+		}
 		if (next != ActiveView.MAIN) {
 			this.incomingAnim.snap(0.0F);
 			this.incomingAnim.setTarget(1.0F);
@@ -201,22 +322,40 @@ public class MagneticTitleScreen extends Screen {
 	@Override
 	public void extractRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTicks) {
 		float dt = MotionEngine.beginFrame();
+		Render2D.setCursorPos(mouseX, mouseY);
 		this.lastFrameNs = System.nanoTime();
 
 		this.hudClickZones.clear();
 		this.popoverClickZones.clear();
+
+		float launchRaw = 0.0F;
+		float launchEaseIn = 0.0F;
+		if (this.launchingTransition) {
+			launchRaw = Mth.clamp((this.lastFrameNs - this.launchStartNs) / (float) LAUNCH_DURATION_NS, 0.0F, 1.0F);
+			launchEaseIn = launchRaw * launchRaw * launchRaw;
+		}
 
 		LauncherBridge.BridgeState bridge = LauncherBridge.getCachedState();
 		int accentColor = MagneticTheme.resolveAccentColor(bridge);
 		ResolvableProfile activeProfile = buildActiveProfile(bridge);
 		PlayerSkin activeSkin = this.minecraft.playerSkinRenderCache().getOrDefault(activeProfile).playerSkin();
 
-		// ── 1. Native Minecraft 26.3 360° Panorama + Live 3D Player ──
-		this.extractPanorama(graphics, partialTicks);
+		// ── 1. Native Minecraft 360° Panorama + Live 3D Player ──
+		if (launchEaseIn > 0.001F) {
+			float pScale = 1.0F + launchEaseIn * 0.45F;
+			graphics.pose().pushMatrix();
+			graphics.pose().translate(this.width * 0.5F, this.height * 0.5F);
+			graphics.pose().scale(pScale, pScale);
+			graphics.pose().translate(-this.width * 0.5F, -this.height * 0.5F);
+			this.extractPanorama(graphics, partialTicks);
+			graphics.pose().popMatrix();
+		} else {
+			this.extractPanorama(graphics, partialTicks);
+		}
 		MenuWorldRenderer world3d = MenuWorldRenderer.getInstance();
 		world3d.updatePointer(mouseX, mouseY, this.width, this.height);
 		world3d.setCosmeticsFocus(this.activeView == ActiveView.COSMETICS);
-		world3d.renderForegroundPlayer(graphics, this.width, this.height, activeSkin, true);
+		world3d.renderForegroundPlayer(graphics, this.width, this.height, activeSkin, true, launchEaseIn);
 		// Subtle top/bottom ambient legibility gradient vignette
 		Render2D.fillGradientVertical(graphics, 0, 0, this.width, Math.min(110.0F, this.height * 0.22F), 0x4205060A, 0x0005060A);
 		Render2D.fillGradientVertical(graphics, 0, this.height - Math.min(110.0F, this.height * 0.22F),
@@ -225,6 +364,36 @@ public class MagneticTitleScreen extends Screen {
 		// Push HUD + Panels strictly above the 2.5D background stratum and trigger Dual-Kawase backdrop capture
 		graphics.nextStratum();
 		graphics.blurBeforeThisStratum();
+
+		if (this.launchingTransition) {
+			drawWhiteEdgeVignette(graphics, this.width, this.height, launchEaseIn);
+			if (launchRaw < 0.72F) {
+				float hudOut = launchEaseIn * 52.0F;
+				SmoothFontRenderer regular = SmoothFontRenderer.regular();
+				SmoothFontRenderer bold = SmoothFontRenderer.bold();
+				boolean compact = this.height < 440 || this.width < 760;
+				float margin = compact ? 10.0F : 16.0F;
+				float topY = (compact ? 10.0F : 14.0F) - hudOut;
+
+				graphics.pose().pushMatrix();
+				graphics.pose().translate(0.0F, -hudOut);
+				renderTopLeftHud(graphics, regular, bold, mouseX, mouseY, margin, topY + hudOut, compact, accentColor);
+				renderTopRightHud(graphics, regular, bold, margin, topY + hudOut, compact, accentColor);
+				graphics.pose().popMatrix();
+
+				graphics.pose().pushMatrix();
+				graphics.pose().translate(0.0F, hudOut);
+				renderBottomDock(graphics, regular, bold, mouseX, mouseY, margin, compact, activeProfile, bridge, accentColor);
+				graphics.pose().popMatrix();
+			}
+			if (launchRaw >= 1.0F && this.pendingLaunchAction != null) {
+				Runnable act = this.pendingLaunchAction;
+				this.pendingLaunchAction = null;
+				this.launchingTransition = false;
+				act.run();
+			}
+			return;
+		}
 
 		SmoothFontRenderer regular = SmoothFontRenderer.regular();
 		SmoothFontRenderer bold = SmoothFontRenderer.bold();
@@ -443,40 +612,51 @@ public class MagneticTitleScreen extends Screen {
 		float dockY = this.height - bottomPad - dockH;
 		this.dockTopY = dockY;
 
+		// ── Arch spring state for this frame (all dock-row elements sample the same curve) ──
+		stepArchSpring();
+		this.archFramePeakX = this.archPeakX > 0.0F ? this.archPeakX : this.width * 0.5F;
+		this.archFrameHalfSpan = Math.max(170.0F, (this.width - margin * 2.0F) * 0.52F);
+		this.archFrameAmp = (compact ? 7.0F : 9.0F) * this.archValue;
+
 		// ── Far-Left Outside Dock: Player Skin Face + Name ──
 		float profW = compact ? 112.0F : 128.0F;
-		boolean hovProf = hit(mouseX, mouseY, margin, dockY, profW, dockH);
-		Render2D.drawFrostedGlassPanel(graphics, margin, dockY, profW, dockH, 10.0F,
+		float profLift = dockLift(margin + profW * 0.5F);
+		boolean hovProf = hit(mouseX, mouseY, margin, dockY - profLift, profW, dockH);
+		Render2D.drawFrostedGlassPanelWarped(graphics, margin, dockY, profW, dockH, 10.0F,
 			(this.popoverMode == PopoverMode.ACCOUNT_PICKER || hovProf) ? MagneticTheme.GLASS_TINT_HOVER : MagneticTheme.GLASS_TINT,
-			this.popoverMode == PopoverMode.ACCOUNT_PICKER ? MagneticTheme.withAlpha(accentColor, 185) : MagneticTheme.GLASS_BORDER);
+			this.popoverMode == PopoverMode.ACCOUNT_PICKER ? MagneticTheme.withAlpha(accentColor, 185) : MagneticTheme.GLASS_BORDER,
+			archSamples(margin, profW));
 
 		int faceSize = compact ? 22 : 26;
 		int faceX = Math.round(margin + 8.0F);
-		int faceY = Math.round(dockY + (dockH - faceSize) * 0.5F);
+		int faceY = Math.round(dockY + (dockH - faceSize) * 0.5F - dockLift(faceX + faceSize * 0.5F));
 		com.example.client.compat.McCompat.extractPlayerFace(this.minecraft, graphics, activeProfile, faceX, faceY, faceSize);
 		Render2D.drawRoundedOutline(graphics, faceX - 0.5F, faceY - 0.5F, faceSize + 1.0F, faceSize + 1.0F, 4.0F, 1.0F, 0x35FFFFFF);
 
 		String username = getActiveUsername();
 		float textX = faceX + faceSize + 8.0F;
 		float maxNameW = profW - (textX - margin) - 8.0F;
-		bold.drawString(graphics, clip(bold, username, 9.5F, maxNameW), textX, dockY + (compact ? 8.0F : 10.0F), 9.5F, MagneticTheme.TEXT_PRIMARY);
+		float textLift = dockLift(textX + maxNameW * 0.5F);
+		bold.drawString(graphics, clip(bold, username, 9.5F, maxNameW), textX, dockY - textLift + (compact ? 8.0F : 10.0F), 9.5F, MagneticTheme.TEXT_PRIMARY);
 		String accType = (bridge.active_account != null && "microsoft".equalsIgnoreCase(bridge.active_account.account_type)) ? "Microsoft" : "Offline";
-		regular.drawString(graphics, accType, textX, dockY + (compact ? 21.0F : 24.0F), 7.0F, MagneticTheme.TEXT_SECONDARY);
-		this.hudClickZones.add(new ClickZone(margin, dockY, profW, dockH, () -> togglePopover(PopoverMode.ACCOUNT_PICKER)));
+		regular.drawString(graphics, accType, textX, dockY - textLift + (compact ? 21.0F : 24.0F), 7.0F, MagneticTheme.TEXT_SECONDARY);
+		this.hudClickZones.add(new ClickZone(margin, dockY - profLift, profW, dockH, () -> togglePopover(PopoverMode.ACCOUNT_PICKER)));
 
 		// ── Far-Right Outside Dock: Exit ──
 		float exitW = compact ? 54.0F : 64.0F;
 		float exitX = this.width - margin - exitW;
-		boolean hovExit = hit(mouseX, mouseY, exitX, dockY, exitW, dockH);
-		Render2D.drawFrostedGlassPanel(graphics, exitX, dockY, exitW, dockH, 10.0F,
+		float exitLift = dockLift(exitX + exitW * 0.5F);
+		boolean hovExit = hit(mouseX, mouseY, exitX, dockY - exitLift, exitW, dockH);
+		Render2D.drawFrostedGlassPanelWarped(graphics, exitX, dockY, exitW, dockH, 10.0F,
 			hovExit ? 0x52EF4444 : MagneticTheme.GLASS_TINT,
-			hovExit ? 0xCCEF4444 : MagneticTheme.GLASS_BORDER);
+			hovExit ? 0xCCEF4444 : MagneticTheme.GLASS_BORDER,
+			archSamples(exitX, exitW));
 		String exitLbl = MagneticI18n.tr("Quit", "Wyjście");
 		float exFsz = compact ? 8.5F : 9.0F;
 		float exTw = bold.getWidth(exitLbl, exFsz);
-		bold.drawString(graphics, exitLbl, exitX + (exitW - exTw) * 0.5F, dockY + (dockH - bold.getLineHeight(exFsz)) * 0.5F, exFsz,
+		bold.drawString(graphics, exitLbl, exitX + (exitW - exTw) * 0.5F, dockY - exitLift + (dockH - bold.getLineHeight(exFsz)) * 0.5F, exFsz,
 			hovExit ? 0xFFFCA5A5 : MagneticTheme.TEXT_PRIMARY);
-		this.hudClickZones.add(new ClickZone(exitX, dockY, exitW, dockH, () -> this.minecraft.stop()));
+		this.hudClickZones.add(new ClickZone(exitX, dockY - exitLift, exitW, dockH, () -> this.minecraft.stop()));
 
 		// ── Two Separate Floating Bottom Dock Islands (Liquid Glass) ──
 		float dockX = margin + profW + 6.0F;
@@ -531,11 +711,17 @@ public class MagneticTitleScreen extends Screen {
 		float rightZoneW = Math.min(totalAvail * 0.44F, (rSum * scaleAll) + rFixed);
 		float leftZoneW = totalAvail - rightZoneW;
 
-		// Island 1: Navigation & Social
-		Render2D.drawFrostedGlassPanel(graphics, dockX, dockY, leftZoneW, dockH, 10.0F, MagneticTheme.GLASS_TINT, MagneticTheme.GLASS_BORDER);
+		// Island 1: Navigation & Social — glass mesh bent along the arch (SDF corners stay intact)
+		Render2D.drawFrostedGlassPanelWarped(graphics, dockX, dockY, leftZoneW, dockH, 10.0F,
+			MagneticTheme.GLASS_TINT, MagneticTheme.GLASS_BORDER, archSamples(dockX, leftZoneW));
 		// Island 2: Accent, Account & Music
 		float rightDockX = dockX + leftZoneW + islandGap;
-		Render2D.drawFrostedGlassPanel(graphics, rightDockX, dockY, rightZoneW, dockH, 10.0F, MagneticTheme.GLASS_TINT, MagneticTheme.GLASS_BORDER);
+		Render2D.drawFrostedGlassPanelWarped(graphics, rightDockX, dockY, rightZoneW, dockH, 10.0F,
+			MagneticTheme.GLASS_TINT, MagneticTheme.GLASS_BORDER, archSamples(rightDockX, rightZoneW));
+		// Diagonal glass separator before Accent / Account / Music section (each endpoint follows the curve)
+		float sepX = dockX + leftZoneW + islandGap * 0.5F;
+		Render2D.drawLine(graphics, sepX - 1.5F, dockY + 6.0F - dockLift(sepX - 1.5F),
+			sepX + 1.5F, dockY + dockH - 6.0F - dockLift(sepX + 1.5F), 1.2F, 0x3CFFFFFF);
 
 		// Left items: Ustawienia | Singleplayer | Multiplayer | Kosmetyki | Znajomi [+] | Grupy [+]
 		float lx = dockX + 6.0F;
@@ -587,12 +773,34 @@ public class MagneticTitleScreen extends Screen {
 			default -> {}
 		}
 
+		this.settingsBtnCenterX = x0 + w0 * 0.5F;
+		this.viewAnchorX[ActiveView.MAIN.ordinal()] = this.settingsBtnCenterX;
+		if (this.activeView != ActiveView.MAIN && this.activeDockBtnW > 0.0F && !this.settingsOpenPending) {
+			// Keep the peak locked on the active button (layout may shift on resize / language change)
+			this.archPeakTargetX = this.activeDockBtnX + this.activeDockBtnW * 0.5F;
+		}
+		float l0 = dockLift(x0 + w0 * 0.5F);
+		float l1 = dockLift(x1 + w1 * 0.5F);
+		float l2 = dockLift(x2 + w2 * 0.5F);
+		float l3 = dockLift(x3 + w3 * 0.5F);
+		float l4 = dockLift(x4 + w4 * 0.5F);
+		float lPFr = dockLift(plusFrX + plusSq * 0.5F);
+		float l5 = dockLift(x5 + w5 * 0.5F);
+		float lPGr = dockLift(plusGrX + plusSq * 0.5F);
+
+		this.viewAnchorY[ActiveView.SINGLEPLAYER.ordinal()] = (btnY - l1) + btnH * 0.5F;
+		this.viewAnchorY[ActiveView.MULTIPLAYER.ordinal()] = (btnY - l2) + btnH * 0.5F;
+		this.viewAnchorY[ActiveView.COSMETICS.ordinal()] = (btnY - l3) + btnH * 0.5F;
+		this.viewAnchorY[ActiveView.FRIENDS.ordinal()] = (btnY - l4) + btnH * 0.5F;
+		this.viewAnchorY[ActiveView.GROUPS.ordinal()] = (btnY - l5) + btnH * 0.5F;
+
 		if (this.activeView != ActiveView.MAIN && this.activeDockBtnW > 0.0F) {
+			// Pill glides in X/W on its own track; Y is resolved from the live arch at its current center
 			this.leftDockPill.setTarget(this.activeDockBtnX, btnY, this.activeDockBtnW, btnH);
 			float px = this.leftDockPill.x();
-			float py = this.leftDockPill.y();
 			float pw = this.leftDockPill.w();
 			float ph = this.leftDockPill.h();
+			float py = this.leftDockPill.y() - dockLift(px + pw * 0.5F);
 			Render2D.drawRoundedPanel(graphics, px, py, pw, ph, 7.0F,
 				MagneticTheme.withAlpha(accentColor, 46), MagneticTheme.withAlpha(accentColor, 155));
 			float indW = Math.max(14.0F, pw * 0.45F);
@@ -600,48 +808,52 @@ public class MagneticTitleScreen extends Screen {
 		}
 
 		// 1. Settings
-		drawDockButton(graphics, bold, regular, mouseX, mouseY, x0, btnY, w0, btnH, lLbls[0], fsz, false, accentColor, false);
-		this.hudClickZones.add(new ClickZone(x0, btnY, w0, btnH, () -> com.example.client.compat.McCompat.setScreen(this.minecraft, new MagneticOptionsScreen(this))));
+		drawDockButton(graphics, bold, regular, mouseX, mouseY, x0, btnY - l0, w0, btnH, lLbls[0], fsz, this.settingsOpenPending, accentColor, true);
+		this.hudClickZones.add(new ClickZone(x0, btnY - l0, w0, btnH, this::beginOpenSettings));
 
 		// 2. Singleplayer
 		boolean actSp = this.activeView == ActiveView.SINGLEPLAYER;
-		drawDockButton(graphics, bold, regular, mouseX, mouseY, x1, btnY, w1, btnH, lLbls[1], fsz, actSp, accentColor, false);
-		this.hudClickZones.add(new ClickZone(x1, btnY, w1, btnH, () -> switchView(ActiveView.SINGLEPLAYER)));
+		drawDockButton(graphics, bold, regular, mouseX, mouseY, x1, btnY - l1, w1, btnH, lLbls[1], fsz, actSp, accentColor, false);
+		this.hudClickZones.add(new ClickZone(x1, btnY - l1, w1, btnH, () -> switchView(ActiveView.SINGLEPLAYER)));
 
 		// 3. Multiplayer
 		boolean actMp = this.activeView == ActiveView.MULTIPLAYER;
-		drawDockButton(graphics, bold, regular, mouseX, mouseY, x2, btnY, w2, btnH, lLbls[2], fsz, actMp, accentColor, false);
-		this.hudClickZones.add(new ClickZone(x2, btnY, w2, btnH, () -> switchView(ActiveView.MULTIPLAYER)));
+		drawDockButton(graphics, bold, regular, mouseX, mouseY, x2, btnY - l2, w2, btnH, lLbls[2], fsz, actMp, accentColor, false);
+		this.hudClickZones.add(new ClickZone(x2, btnY - l2, w2, btnH, () -> switchView(ActiveView.MULTIPLAYER)));
 
 		// 4. Cosmetics
 		boolean actCos = this.activeView == ActiveView.COSMETICS;
-		drawDockButton(graphics, bold, regular, mouseX, mouseY, x3, btnY, w3, btnH, lLbls[3], fsz, actCos, accentColor, false);
-		this.hudClickZones.add(new ClickZone(x3, btnY, w3, btnH, () -> switchView(ActiveView.COSMETICS)));
+		drawDockButton(graphics, bold, regular, mouseX, mouseY, x3, btnY - l3, w3, btnH, lLbls[3], fsz, actCos, accentColor, false);
+		this.hudClickZones.add(new ClickZone(x3, btnY - l3, w3, btnH, () -> switchView(ActiveView.COSMETICS)));
 
 		// 5. Friends + [+]
 		boolean actFr = this.activeView == ActiveView.FRIENDS;
-		drawDockButton(graphics, bold, regular, mouseX, mouseY, x4, btnY, w4, btnH, lLbls[4], fsz, actFr, accentColor, false);
-		this.hudClickZones.add(new ClickZone(x4, btnY, w4, btnH, () -> switchView(ActiveView.FRIENDS)));
+		drawDockButton(graphics, bold, regular, mouseX, mouseY, x4, btnY - l4, w4, btnH, lLbls[4], fsz, actFr, accentColor, false);
+		this.hudClickZones.add(new ClickZone(x4, btnY - l4, w4, btnH, () -> switchView(ActiveView.FRIENDS)));
 		float plusY = dockY + (dockH - plusSq) * 0.5F;
-		boolean hovPlusFr = hit(mouseX, mouseY, plusFrX, plusY, plusSq, plusSq);
-		Render2D.drawRoundedPanel(graphics, plusFrX, plusY, plusSq, plusSq, 6.0F,
+		float plusFrY = plusY - lPFr;
+		boolean hovPlusFr = hit(mouseX, mouseY, plusFrX, plusFrY, plusSq, plusSq);
+		Render2D.drawRoundedPanel(graphics, plusFrX, plusFrY, plusSq, plusSq, 6.0F,
 			hovPlusFr ? MagneticTheme.withAlpha(accentColor, 195) : MagneticTheme.ITEM_BG,
 			hovPlusFr ? MagneticTheme.GLASS_BORDER_BRIGHT : MagneticTheme.GLASS_BORDER);
-		MagneticTheme.drawPlusIcon(graphics, plusFrX + plusSq * 0.5F, plusY + plusSq * 0.5F, 7.5F,
+		Render2D.drawCursorRevealGlow(graphics, plusFrX, plusFrY, plusSq, plusSq, 6.0F, mouseX, mouseY, hovPlusFr ? 1.0F : 0.45F);
+		MagneticTheme.drawPlusIcon(graphics, plusFrX + plusSq * 0.5F, plusFrY + plusSq * 0.5F, 7.5F,
 			hovPlusFr ? MagneticTheme.contrastTextOn(accentColor) : MagneticTheme.TEXT_PRIMARY);
-		this.hudClickZones.add(new ClickZone(plusFrX, plusY, plusSq, plusSq, () -> switchView(ActiveView.FRIENDS, true)));
+		this.hudClickZones.add(new ClickZone(plusFrX, plusFrY, plusSq, plusSq, () -> switchView(ActiveView.FRIENDS, true)));
 
 		// 6. Groups + [+]
 		boolean actGr = this.activeView == ActiveView.GROUPS;
-		drawDockButton(graphics, bold, regular, mouseX, mouseY, x5, btnY, w5, btnH, lLbls[5], fsz, actGr, accentColor, false);
-		this.hudClickZones.add(new ClickZone(x5, btnY, w5, btnH, () -> switchView(ActiveView.GROUPS)));
-		boolean hovPlusGr = hit(mouseX, mouseY, plusGrX, plusY, plusSq, plusSq);
-		Render2D.drawRoundedPanel(graphics, plusGrX, plusY, plusSq, plusSq, 6.0F,
+		drawDockButton(graphics, bold, regular, mouseX, mouseY, x5, btnY - l5, w5, btnH, lLbls[5], fsz, actGr, accentColor, false);
+		this.hudClickZones.add(new ClickZone(x5, btnY - l5, w5, btnH, () -> switchView(ActiveView.GROUPS)));
+		float plusGrY = plusY - lPGr;
+		boolean hovPlusGr = hit(mouseX, mouseY, plusGrX, plusGrY, plusSq, plusSq);
+		Render2D.drawRoundedPanel(graphics, plusGrX, plusGrY, plusSq, plusSq, 6.0F,
 			hovPlusGr ? MagneticTheme.withAlpha(accentColor, 195) : MagneticTheme.ITEM_BG,
 			hovPlusGr ? MagneticTheme.GLASS_BORDER_BRIGHT : MagneticTheme.GLASS_BORDER);
-		MagneticTheme.drawPlusIcon(graphics, plusGrX + plusSq * 0.5F, plusY + plusSq * 0.5F, 7.5F,
+		Render2D.drawCursorRevealGlow(graphics, plusGrX, plusGrY, plusSq, plusSq, 6.0F, mouseX, mouseY, hovPlusGr ? 1.0F : 0.45F);
+		MagneticTheme.drawPlusIcon(graphics, plusGrX + plusSq * 0.5F, plusGrY + plusSq * 0.5F, 7.5F,
 			hovPlusGr ? MagneticTheme.contrastTextOn(accentColor) : MagneticTheme.TEXT_PRIMARY);
-		this.hudClickZones.add(new ClickZone(plusGrX, plusY, plusSq, plusSq, () -> switchView(ActiveView.GROUPS, true)));
+		this.hudClickZones.add(new ClickZone(plusGrX, plusGrY, plusSq, plusSq, () -> switchView(ActiveView.GROUPS, true)));
 
 		// Right island items: Kolor akcentu | Zmiana konta | Muzyka
 		float rx = rightDockX + 6.0F;
@@ -656,19 +868,21 @@ public class MagneticTitleScreen extends Screen {
 		float rw1 = usableRight * rWeights[0];
 		this.accentBtnX = rx;
 		this.accentBtnW = rw1;
-		drawDockButton(graphics, bold, regular, mouseX, mouseY, rx, btnY, rw1, btnH, rLbl1, rfs,
-			this.popoverMode == PopoverMode.ACCENT_PICKER, accentColor);
-		Render2D.drawRoundedRect(graphics, rx + rw1 - 7.5F, btnY + 3.5F, 4.5F, 4.5F, 2.2F, accentColor);
-		this.hudClickZones.add(new ClickZone(rx, btnY, rw1, btnH, () -> togglePopover(PopoverMode.ACCENT_PICKER)));
+		float rl1 = dockLift(rx + rw1 * 0.5F);
+		drawDockButton(graphics, bold, regular, mouseX, mouseY, rx, btnY - rl1, rw1, btnH, rLbl1, rfs,
+			this.popoverMode == PopoverMode.ACCENT_PICKER, accentColor, true);
+		Render2D.drawRoundedRect(graphics, rx + rw1 - 7.5F, btnY - dockLift(rx + rw1 - 5.25F) + 3.5F, 4.5F, 4.5F, 2.2F, accentColor);
+		this.hudClickZones.add(new ClickZone(rx, btnY - rl1, rw1, btnH, () -> togglePopover(PopoverMode.ACCENT_PICKER)));
 		rx += rw1 + gap;
 
 		// R2. Zmiana konta
 		float rw2 = usableRight * rWeights[1];
 		this.accountBtnX = rx;
 		this.accountBtnW = rw2;
-		drawDockButton(graphics, bold, regular, mouseX, mouseY, rx, btnY, rw2, btnH, rLbl2, rfs,
-			this.popoverMode == PopoverMode.ACCOUNT_PICKER, accentColor);
-		this.hudClickZones.add(new ClickZone(rx, btnY, rw2, btnH, () -> {
+		float rl2 = dockLift(rx + rw2 * 0.5F);
+		drawDockButton(graphics, bold, regular, mouseX, mouseY, rx, btnY - rl2, rw2, btnH, rLbl2, rfs,
+			this.popoverMode == PopoverMode.ACCOUNT_PICKER, accentColor, true);
+		this.hudClickZones.add(new ClickZone(rx, btnY - rl2, rw2, btnH, () -> {
 			this.cachedAccounts = AccountManager.loadAccounts();
 			togglePopover(PopoverMode.ACCOUNT_PICKER);
 		}));
@@ -676,9 +890,10 @@ public class MagneticTitleScreen extends Screen {
 
 		// R3. Muzyka
 		float rw3 = usableRight * rWeights[2];
-		drawDockButton(graphics, bold, regular, mouseX, mouseY, rx, btnY, rw3, btnH,
-			rLbl3, rfs, musicOn, accentColor);
-		this.hudClickZones.add(new ClickZone(rx, btnY, rw3, btnH, () -> {
+		float rl3 = dockLift(rx + rw3 * 0.5F);
+		drawDockButton(graphics, bold, regular, mouseX, mouseY, rx, btnY - rl3, rw3, btnH,
+			rLbl3, rfs, musicOn, accentColor, true);
+		this.hudClickZones.add(new ClickZone(rx, btnY - rl3, rw3, btnH, () -> {
 			ClientMusicPlayer.cycleTrack();
 			showToast(ClientMusicPlayer.getDockLabel());
 		}));
@@ -885,6 +1100,51 @@ public class MagneticTitleScreen extends Screen {
 		drawDockButton(graphics, bold, regular, mouseX, mouseY, x, y, w, h, label, fontSize, active, accentColor, true);
 	}
 
+	/**
+	 * Vertical lift (px, upward) of the dock at a given screen X: a raised-cosine bell centred on the
+	 * (smoothed) peak X, scaled by the spring-driven arch amount. Negative while the spring undershoots
+	 * on its way back to flat, giving the subtle settle bounce.
+	 */
+	private float dockLift(float screenX) {
+		if (Math.abs(this.archFrameAmp) < 0.01F) {
+			return 0.0F;
+		}
+		float n = (screenX - this.archFramePeakX) / this.archFrameHalfSpan;
+		if (n <= -1.0F || n >= 1.0F) {
+			return 0.0F;
+		}
+		return this.archFrameAmp * 0.5F * (1.0F + (float) Math.cos(n * Math.PI));
+	}
+
+	/**
+	 * Samples the arch across a panel's width for {@link Render2D#drawFrostedGlassPanelWarped}.
+	 */
+	private float[] archSamples(float x, float w) {
+		if (Math.abs(this.archFrameAmp) < 0.01F) {
+			return null;
+		}
+		int cols = Mth.clamp(Math.round(w / 8.0F), 4, ARCH_MESH_COLS);
+		float[] out = new float[cols + 1];
+		for (int i = 0; i <= cols; i++) {
+			out[i] = dockLift(x + w * i / cols);
+		}
+		return out;
+	}
+
+	private static void drawWhiteEdgeVignette(GuiGraphicsExtractor graphics, float w, float h, float progress) {
+		if (progress <= 0.01F) {
+			return;
+		}
+		int edgeAlpha = Math.max(0, Math.min(115, Math.round(92.0F * progress)));
+		int edgeCol = (edgeAlpha << 24) | 0xFFFFFF;
+		float bandH = Math.min(130.0F, h * 0.24F);
+		float bandW = Math.min(140.0F, w * 0.16F);
+		Render2D.fillGradientVertical(graphics, 0.0F, 0.0F, w, bandH, edgeCol, 0x00FFFFFF);
+		Render2D.fillGradientVertical(graphics, 0.0F, h - bandH, w, bandH, 0x00FFFFFF, edgeCol);
+		Render2D.fillGradientHorizontal(graphics, 0.0F, 0.0F, bandW, h, edgeCol, 0x00FFFFFF);
+		Render2D.fillGradientHorizontal(graphics, w - bandW, 0.0F, bandW, h, 0x00FFFFFF, edgeCol);
+	}
+
 	private void drawDockButton(GuiGraphicsExtractor graphics, SmoothFontRenderer bold, SmoothFontRenderer regular,
 								float mouseX, float mouseY, float x, float y, float w, float h,
 								String label, float fontSize, boolean active, int accentColor, boolean drawActivePill) {
@@ -894,6 +1154,7 @@ public class MagneticTitleScreen extends Screen {
 		if (fill != 0 || border != 0) {
 			Render2D.drawRoundedPanel(graphics, x, y, w, h, 7.0F, fill, border);
 		}
+		Render2D.drawCursorRevealGlow(graphics, x, y, w, h, 7.0F, mouseX, mouseY, hov ? 1.1F : 0.55F);
 		if (active && drawActivePill) {
 			float indW = Math.max(14.0F, w * 0.45F);
 			Render2D.drawRoundedRect(graphics, x + (w - indW) * 0.5F, y + h - 2.5F, indW, 2.0F, 1.0F, accentColor);
@@ -975,14 +1236,23 @@ public class MagneticTitleScreen extends Screen {
 			return true;
 		}
 
-		// Drag empty 3D space to orbit player hero subtly
-		this.rotatingPlayer = true;
+		// Drag 3D player model if clicked inside player hitbox; otherwise orbit camera subtly
+		if (MenuWorldRenderer.getInstance().isPlayerHit(mx, my)) {
+			this.draggingPlayerModel = true;
+			MenuWorldRenderer.getInstance().startPlayerDrag();
+		} else {
+			this.rotatingPlayer = true;
+		}
 		return true;
 	}
 
 	@Override
 	public boolean mouseReleased(MouseButtonEvent event) {
 		this.rotatingPlayer = false;
+		if (this.draggingPlayerModel) {
+			this.draggingPlayerModel = false;
+			MenuWorldRenderer.getInstance().endPlayerDrag();
+		}
 		this.draggingColorSlider = -1;
 		if (this.activeOverlay != null && this.activeOverlay.mouseReleased((float) event.x(), (float) event.y(), event.button())) {
 			return true;
@@ -997,6 +1267,10 @@ public class MagneticTitleScreen extends Screen {
 			return true;
 		}
 		if (this.activeOverlay != null && this.activeOverlay.mouseDragged((float) event.x(), (float) event.y(), event.button(), dx, dy)) {
+			return true;
+		}
+		if (this.draggingPlayerModel) {
+			MenuWorldRenderer.getInstance().dragPlayer((float) dx, (float) dy);
 			return true;
 		}
 		if (this.rotatingPlayer) {

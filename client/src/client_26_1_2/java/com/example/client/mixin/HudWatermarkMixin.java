@@ -271,12 +271,27 @@ public abstract class HudWatermarkMixin {
 		ci.cancel();
 	}
 
+	private static Class<?> magnetic$xpBarClass;
+	private static Class<?> magnetic$nonXpBarClass;
+
+	private static boolean magnetic$isXpBar(ContextualBarRenderer bar) {
+		Class<?> cls = bar.getClass();
+		if (cls == magnetic$xpBarClass) return true;
+		if (cls == magnetic$nonXpBarClass) return false;
+		if (cls.getSimpleName().contains("Experience")) {
+			magnetic$xpBarClass = cls;
+			return true;
+		}
+		magnetic$nonXpBarClass = cls;
+		return false;
+	}
+
 	@Redirect(
 		method = "extractHotbarAndDecorations",
 		at = @At(value = "INVOKE", target = "Lnet/minecraft/client/gui/contextualbar/ContextualBarRenderer;extractBackground(Lnet/minecraft/client/gui/GuiGraphicsExtractor;Lnet/minecraft/client/DeltaTracker;)V")
 	)
 	private void magnetic$modernXpBackground(ContextualBarRenderer bar, GuiGraphicsExtractor graphics, DeltaTracker deltaTracker) {
-		if (MagneticModules.isModernHotbarEnabled() && bar.getClass().getSimpleName().contains("Experience")) {
+		if (MagneticModules.isModernHotbarEnabled() && magnetic$isXpBar(bar)) {
 			Player player = this.getCameraPlayer();
 			if (player != null) {
 				float prog = Mth.clamp(player.experienceProgress, 0.0F, 1.0F);
@@ -311,7 +326,7 @@ public abstract class HudWatermarkMixin {
 		at = @At(value = "INVOKE", target = "Lnet/minecraft/client/gui/contextualbar/ContextualBarRenderer;extractRenderState(Lnet/minecraft/client/gui/GuiGraphicsExtractor;Lnet/minecraft/client/DeltaTracker;)V")
 	)
 	private void magnetic$modernXpRender(ContextualBarRenderer bar, GuiGraphicsExtractor graphics, DeltaTracker deltaTracker) {
-		if (MagneticModules.isModernHotbarEnabled() && bar.getClass().getSimpleName().contains("Experience")) {
+		if (MagneticModules.isModernHotbarEnabled() && magnetic$isXpBar(bar)) {
 			return;
 		}
 		bar.extractRenderState(graphics, deltaTracker);
@@ -328,13 +343,30 @@ public abstract class HudWatermarkMixin {
 		ContextualBarRenderer.extractExperienceLevel(graphics, font, level);
 	}
 
+	@Inject(method = "extractRenderState", at = @At("HEAD"))
+	private void magnetic$profileHudBegin(GuiGraphicsExtractor graphics, DeltaTracker deltaTracker, CallbackInfo ci) {
+		com.example.client.render.MagneticProfiler.begin(com.example.client.render.MagneticProfiler.Section.HUD);
+	}
+
 	@Inject(method = "extractRenderState", at = @At("RETURN"))
 	private void magnetic$renderHudWatermark(GuiGraphicsExtractor graphics, DeltaTracker deltaTracker, CallbackInfo ci) {
+		boolean drawn;
+		try {
+			drawn = this.magnetic$renderHudWatermarkBody(graphics);
+		} finally {
+			com.example.client.render.MagneticProfiler.end(com.example.client.render.MagneticProfiler.Section.HUD);
+		}
+		if (drawn) {
+			com.example.client.render.MagneticProfiler.renderOverlay(this.minecraft, graphics);
+		}
+	}
+
+	private boolean magnetic$renderHudWatermarkBody(GuiGraphicsExtractor graphics) {
 		if (this.minecraft == null || this.minecraft.options.hideGui || this.minecraft.level == null) {
-			return;
+			return false;
 		}
 		if (this.minecraft.screen instanceof LevelLoadingScreen || this.minecraft.debugEntries.isOverlayVisible()) {
-			return;
+			return false;
 		}
 
 		MotionEngine.beginFrame();
@@ -344,28 +376,37 @@ public abstract class HudWatermarkMixin {
 		LauncherBridge.BridgeState bridge = LauncherBridge.getCachedState();
 		int accent = MagneticTheme.resolveAccentColor(bridge);
 
-		graphics.nextStratum();
-		float x = 10.0F;
-		float y = 10.0F;
-		float w = 136.0F;
-		float h = 24.0F;
-
-		Render2D.drawRoundedPanel(graphics, x, y, w, h, 7.0F, 0xA809090B, 0x14FFFFFF);
-		Render2D.drawBlackHoleLogo(graphics, x + 13.0F, y + 12.0F, 8.0F, accent, 1.0F);
+		// Liquid Glass brand / FPS pill: logo + MAGNETIC | muted "FPS" label + bright value
 		SmoothFontRenderer bold = SmoothFontRenderer.bold();
 		SmoothFontRenderer regular = SmoothFontRenderer.regular();
-		bold.drawString(graphics, "MAGNETIC", x + 25.0F, y + 6.5F, 10.0F, 0xFFF4F4F5);
 		int curFps = this.minecraft.getFps();
 		if (curFps != this.magnetic$cachedFps || this.magnetic$cachedFpsWidth < 0.0F) {
 			this.magnetic$cachedFps = curFps;
-			this.magnetic$cachedFpsStr = curFps + " FPS";
-			this.magnetic$cachedFpsWidth = regular.getWidth(this.magnetic$cachedFpsStr, 9.5F);
+			this.magnetic$cachedFpsStr = Integer.toString(curFps);
+			this.magnetic$cachedFpsWidth = bold.getWidth(this.magnetic$cachedFpsStr, 8.2F);
 		}
-		regular.drawString(graphics, this.magnetic$cachedFpsStr, x + w - this.magnetic$cachedFpsWidth - 8.0F, y + 7.0F, 9.5F, Render2D.withAlpha(accent, 225));
+		float x = 10.0F;
+		float y = 10.0F;
+		float h = 22.0F;
+		float brandW = bold.getWidth("MAGNETIC", 8.4F);
+		float labelW = regular.getWidth("FPS", com.example.client.modules.hud.HudGlass.LABEL_SIZE);
+		float sepX = x + 22.0F + brandW + 7.0F;
+		float w = (sepX - x) + 8.0F + labelW + 5.0F + Math.max(this.magnetic$cachedFpsWidth, bold.getWidth("000", 8.2F)) + 9.0F;
+		boolean blur = MagneticModules.shouldCaptureRealtimeHudBlur() && com.example.client.modules.hud.HudGlass.blurAvailable();
+		com.example.client.modules.hud.HudGlass.surface(graphics, x, y, w, h, 10.0F, accent,
+			com.example.client.modules.hud.HudGlass.BORDER, blur, true);
+		Render2D.drawBlackHoleLogo(graphics, x + 12.0F, y + h * 0.5F, 7.0F, accent, 1.0F);
+		bold.drawString(graphics, "MAGNETIC", x + 22.0F, y + com.example.client.modules.hud.HudGlass.textY(h, 8.4F), 8.4F, 0xFFF4F4F5);
+		Render2D.drawRoundedRect(graphics, sepX, y + 6.0F, 1.0F, h - 12.0F, 0.5F, 0x1CFFFFFF);
+		regular.drawString(graphics, "FPS", sepX + 8.0F, y + com.example.client.modules.hud.HudGlass.textY(h, com.example.client.modules.hud.HudGlass.LABEL_SIZE) + 0.6F,
+			com.example.client.modules.hud.HudGlass.LABEL_SIZE, com.example.client.modules.hud.HudGlass.LABEL);
+		bold.drawString(graphics, this.magnetic$cachedFpsStr, x + w - 9.0F - this.magnetic$cachedFpsWidth,
+			y + com.example.client.modules.hud.HudGlass.textY(h, 8.2F), 8.2F, 0xFFF4F4F5);
 
 		float sw = graphics.guiWidth();
 		float sh = graphics.guiHeight();
 		HudWidgetRenderer.renderAll(this.minecraft, graphics, regular, bold, sw, sh, accent);
 		ChatTweaksController.renderCopyToast(graphics);
+		return true;
 	}
 }

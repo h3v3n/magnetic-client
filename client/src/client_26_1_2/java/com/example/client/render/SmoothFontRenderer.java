@@ -49,7 +49,8 @@ public final class SmoothFontRenderer {
 	private record CachedText(String sanitized, float baseWidth) {
 	}
 
-	private final Map<Character, Glyph> glyphs = new HashMap<>();
+	private final Glyph[] glyphTable = new Glyph[65536];
+	private final Glyph fallbackGlyph;
 	private final Map<String, CachedText> textCache = new LinkedHashMap<>(TEXT_CACHE_SIZE, 0.75F, true) {
 		@Override
 		protected boolean removeEldestEntry(Map.Entry<String, CachedText> eldest) {
@@ -58,6 +59,7 @@ public final class SmoothFontRenderer {
 	};
 	private final StringBuilder sanitizeScratch = new StringBuilder(64);
 	private final DynamicTexture atlasTexture;
+	private TextureSetup cachedTexSetup;
 	private final float baseLineHeight;
 	private final float ascent;
 
@@ -88,7 +90,7 @@ public final class SmoothFontRenderer {
 
 		for (int i = 0; i < chars.length(); i++) {
 			char ch = chars.charAt(i);
-			if (this.glyphs.containsKey(ch)) {
+			if (this.glyphTable[ch] != null) {
 				continue;
 			}
 			int advance = Math.max(1, metrics.charWidth(ch));
@@ -111,9 +113,10 @@ public final class SmoothFontRenderer {
 			float u1 = (float) (curX + GLYPH_PADDING + advance + 1) / ATLAS_WIDTH;
 			float v1 = (float) (curY + this.baseLineHeight) / ATLAS_HEIGHT;
 
-			this.glyphs.put(ch, new Glyph(u0, v0, u1, v1, advance + 2.0F, this.baseLineHeight, advance));
+			this.glyphTable[ch] = new Glyph(u0, v0, u1, v1, advance + 2.0F, this.baseLineHeight, advance);
 			curX += cellW;
 		}
+		this.fallbackGlyph = this.glyphTable['?'];
 		g2d.dispose();
 
 		NativeImage nativeImage = new NativeImage(ATLAS_WIDTH, ATLAS_HEIGHT, false);
@@ -124,7 +127,7 @@ public final class SmoothFontRenderer {
 		}
 
 		this.atlasTexture = new DynamicTexture(() -> textureName, nativeImage);
-		Identifier texId = Identifier.fromNamespaceAndPath("modid", "textures/font/" + textureName + ".png");
+		Identifier texId = Identifier.fromNamespaceAndPath("magnetic-client", "textures/font/" + textureName + ".png");
 		Minecraft.getInstance().getTextureManager().register(texId, this.atlasTexture);
 	}
 
@@ -140,18 +143,32 @@ public final class SmoothFontRenderer {
 		}
 	}
 
-	public static synchronized SmoothFontRenderer regular() {
-		if (regularInstance == null) {
-			regularInstance = new SmoothFontRenderer(Font.PLAIN, "magnetic_smooth_regular");
+	public static SmoothFontRenderer regular() {
+		SmoothFontRenderer inst = regularInstance;
+		if (inst == null) {
+			synchronized (SmoothFontRenderer.class) {
+				inst = regularInstance;
+				if (inst == null) {
+					inst = new SmoothFontRenderer(Font.PLAIN, "magnetic_smooth_regular");
+					regularInstance = inst;
+				}
+			}
 		}
-		return regularInstance;
+		return inst;
 	}
 
-	public static synchronized SmoothFontRenderer bold() {
-		if (boldInstance == null) {
-			boldInstance = new SmoothFontRenderer(Font.BOLD, "magnetic_smooth_bold");
+	public static SmoothFontRenderer bold() {
+		SmoothFontRenderer inst = boldInstance;
+		if (inst == null) {
+			synchronized (SmoothFontRenderer.class) {
+				inst = boldInstance;
+				if (inst == null) {
+					inst = new SmoothFontRenderer(Font.BOLD, "magnetic_smooth_bold");
+					boldInstance = inst;
+				}
+			}
 		}
-		return boldInstance;
+		return inst;
 	}
 
 	private static Font resolveSystemFont(int style, float size) {
@@ -183,8 +200,12 @@ public final class SmoothFontRenderer {
 		int len = raw.length();
 		float baseW = 0.0F;
 		boolean prevSpace = false;
+		boolean hasDigit = false;
 		for (int i = 0; i < len; i++) {
 			char ch = raw.charAt(i);
+			if (ch >= '0' && ch <= '9') {
+				hasDigit = true;
+			}
 			if (ch == '§') {
 				if (i + 1 < len) {
 					i++;
@@ -203,7 +224,7 @@ public final class SmoothFontRenderer {
 			} else if (ch == '×') {
 				ch = 'x';
 			} else if (ch == '…') {
-				Glyph dotG = this.glyphs.get('.');
+				Glyph dotG = this.glyphTable['.'];
 				for (int d = 0; d < 3; d++) {
 					if (dotG != null) {
 						sb.append('.');
@@ -221,7 +242,7 @@ public final class SmoothFontRenderer {
 			} else {
 				prevSpace = false;
 			}
-			Glyph g = this.glyphs.get(ch);
+			Glyph g = this.glyphTable[ch];
 			if (g != null) {
 				sb.append(ch);
 				baseW += g.advance;
@@ -229,7 +250,9 @@ public final class SmoothFontRenderer {
 		}
 		String sanitized = sb.toString();
 		CachedText entry = new CachedText(sanitized, baseW);
-		this.textCache.put(raw, entry);
+		if (!hasDigit) {
+			this.textCache.put(raw, entry);
+		}
 		return entry;
 	}
 
@@ -255,84 +278,55 @@ public final class SmoothFontRenderer {
 			return;
 		}
 		float scale = fontSize / BASE_FONT_SIZE;
+		// Measure the glyph run (no vertex arrays are allocated: GlyphRunRenderState emits the quads
+		// straight from the glyph table when the GUI is built).
 		float cursorX = x;
-
-		float[] coords = new float[text.length() * 8];
-		float[] uvs = new float[text.length() * 8];
-		int quadCount = 0;
-
-		float minX = x;
-		float minY = y;
 		float maxX = x;
-		float maxY = y + this.baseLineHeight * scale;
-
+		boolean any = false;
 		for (int i = 0; i < text.length(); i++) {
 			char ch = text.charAt(i);
-			Glyph g = this.glyphs.getOrDefault(ch, this.glyphs.get('?'));
+			Glyph g = glyph(ch);
 			if (g == null) {
 				continue;
 			}
 			if (ch != ' ') {
-				float gx0 = cursorX - 1.0F * scale;
-				float gy0 = y;
-				float gx1 = gx0 + g.width * scale;
-				float gy1 = gy0 + g.height * scale;
-
-				int ci = quadCount * 8;
-				coords[ci] = gx0;
-				coords[ci + 1] = gy0;
-				coords[ci + 2] = gx0;
-				coords[ci + 3] = gy1;
-				coords[ci + 4] = gx1;
-				coords[ci + 5] = gy1;
-				coords[ci + 6] = gx1;
-				coords[ci + 7] = gy0;
-
-				uvs[ci] = g.u0;
-				uvs[ci + 1] = g.v0;
-				uvs[ci + 2] = g.u0;
-				uvs[ci + 3] = g.v1;
-				uvs[ci + 4] = g.u1;
-				uvs[ci + 5] = g.v1;
-				uvs[ci + 6] = g.u1;
-				uvs[ci + 7] = g.v0;
-				quadCount++;
-
+				float gx1 = cursorX - scale + g.width * scale;
 				if (gx1 > maxX) {
 					maxX = gx1;
 				}
+				any = true;
 			}
 			cursorX += g.advance * scale;
 		}
-
-		if (quadCount == 0) {
+		if (!any) {
 			return;
 		}
+		float maxY = y + this.baseLineHeight * scale;
 
 		Matrix3x2f poseSnapshot = new Matrix3x2f(graphics.pose());
 		ScreenRectangle bounds = new ScreenRectangle(
-			(int) Math.floor(minX) - 1,
-			(int) Math.floor(minY) - 1,
-			Math.max(1, (int) Math.ceil(maxX - minX) + 2),
-			Math.max(1, (int) Math.ceil(maxY - minY) + 2)
+			(int) Math.floor(x) - 1,
+			(int) Math.floor(y) - 1,
+			Math.max(1, (int) Math.ceil(maxX - x) + 2),
+			Math.max(1, (int) Math.ceil(maxY - y) + 2)
 		).transformMaxBounds(poseSnapshot);
 
-		TextureSetup texSetup = TextureSetup.singleTexture(
-			this.atlasTexture.getTextureView(),
-			RenderSystem.getSamplerCache().getClampToEdge(FilterMode.LINEAR)
-		);
+		TextureSetup texSetup = this.cachedTexSetup;
+		if (texSetup == null) {
+			texSetup = TextureSetup.singleTexture(
+				this.atlasTexture.getTextureView(),
+				RenderSystem.getSamplerCache().getClampToEdge(FilterMode.LINEAR)
+			);
+			this.cachedTexSetup = texSetup;
+		}
 		((GuiGraphicsExtractorAccessor) graphics).magnetic$getGuiRenderState().addGuiElement(
-			new GlyphBatchRenderState(
-				poseSnapshot,
-				texSetup,
-				Arrays.copyOf(coords, quadCount * 8),
-				Arrays.copyOf(uvs, quadCount * 8),
-				quadCount,
-				color,
-				bounds,
-				Render2D.currentScissor()
-			)
+			new GlyphRunRenderState(poseSnapshot, texSetup, this, text, x, y, scale, color, bounds, Render2D.currentScissor())
 		);
+	}
+
+	private Glyph glyph(char ch) {
+		Glyph g = this.glyphTable[ch];
+		return g != null ? g : this.fallbackGlyph;
 	}
 
 	public void drawCenteredString(GuiGraphicsExtractor graphics, String text, float centerX, float y, float fontSize, int color) {
@@ -343,28 +337,40 @@ public final class SmoothFontRenderer {
 	private record Glyph(float u0, float v0, float u1, float v1, float width, float height, float advance) {
 	}
 
-	private record GlyphBatchRenderState(
+	/** One text run; quads are generated from the font's glyph table in {@link #buildVertices}. */
+	private record GlyphRunRenderState(
 		Matrix3x2fc pose,
 		TextureSetup textureSetup,
-		float[] coords,
-		float[] uvs,
-		int quadCount,
+		SmoothFontRenderer font,
+		String text,
+		float x,
+		float y,
+		float scale,
 		int color,
 		ScreenRectangle bounds,
 		ScreenRectangle scissorArea
 	) implements GuiElementRenderState {
 		@Override
 		public void buildVertices(VertexConsumer consumer) {
-			for (int i = 0; i < this.quadCount; i++) {
-				int ci = i * 8;
-				consumer.addVertexWith2DPose(this.pose, this.coords[ci], this.coords[ci + 1])
-					.setUv(this.uvs[ci], this.uvs[ci + 1]).setColor(this.color);
-				consumer.addVertexWith2DPose(this.pose, this.coords[ci + 2], this.coords[ci + 3])
-					.setUv(this.uvs[ci + 2], this.uvs[ci + 3]).setColor(this.color);
-				consumer.addVertexWith2DPose(this.pose, this.coords[ci + 4], this.coords[ci + 5])
-					.setUv(this.uvs[ci + 4], this.uvs[ci + 5]).setColor(this.color);
-				consumer.addVertexWith2DPose(this.pose, this.coords[ci + 6], this.coords[ci + 7])
-					.setUv(this.uvs[ci + 6], this.uvs[ci + 7]).setColor(this.color);
+			float s = this.scale;
+			float cursorX = this.x;
+			float gy0 = this.y;
+			for (int i = 0; i < this.text.length(); i++) {
+				char ch = this.text.charAt(i);
+				Glyph g = this.font.glyph(ch);
+				if (g == null) {
+					continue;
+				}
+				if (ch != ' ') {
+					float gx0 = cursorX - s;
+					float gx1 = gx0 + g.width * s;
+					float gy1 = gy0 + g.height * s;
+					consumer.addVertexWith2DPose(this.pose, gx0, gy0).setUv(g.u0, g.v0).setColor(this.color);
+					consumer.addVertexWith2DPose(this.pose, gx0, gy1).setUv(g.u0, g.v1).setColor(this.color);
+					consumer.addVertexWith2DPose(this.pose, gx1, gy1).setUv(g.u1, g.v1).setColor(this.color);
+					consumer.addVertexWith2DPose(this.pose, gx1, gy0).setUv(g.u1, g.v0).setColor(this.color);
+				}
+				cursorX += g.advance * s;
 			}
 		}
 

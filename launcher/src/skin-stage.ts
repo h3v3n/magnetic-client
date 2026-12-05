@@ -95,6 +95,14 @@ export class SkinStageController {
   private smoothHeadYaw = 0;
   private smoothHeadPitch = 0;
   private isPointerDragging = false;
+  /** Drag-to-rotate yaw (radians) with inertia, layered on top of the cursor body-follow. */
+  private dragYaw = 0;
+  private dragVelocity = 0;
+  private bodyFollowYaw = 0;
+  private lastDragX = 0;
+  private lastDragMs = 0;
+  private resettingYaw = false;
+  private groundShadow: THREE.Mesh | null = null;
   private stageVisible = true;
   private cachedRect: { left: number; top: number; width: number; height: number } = { left: 0, top: 0, width: 0, height: 0 };
 
@@ -116,6 +124,9 @@ export class SkinStageController {
     this.viewer.autoRotate = false;
     this.viewer.controls.enableZoom = true;
     this.viewer.controls.enablePan = false;
+    // The character itself turns on drag (turntable), the camera stays put.
+    this.viewer.controls.enableRotate = false;
+    this.createGroundShadow();
     this.viewer.animation = new IdleAnimation();
 
     this.resizeObserver = new ResizeObserver(() => {
@@ -136,12 +147,45 @@ export class SkinStageController {
         this.pointerTargetY = ny;
       }
     }, { passive: true });
-    this.canvas.addEventListener("pointerdown", () => {
+    this.canvas.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0) return;
       this.isPointerDragging = true;
+      this.resettingYaw = false;
+      this.dragVelocity = 0;
+      this.lastDragX = e.clientX;
+      this.lastDragMs = performance.now();
+      try {
+        this.canvas.setPointerCapture(e.pointerId);
+      } catch {
+        /* ignore */
+      }
     });
-    window.addEventListener("pointerup", () => {
+    this.canvas.addEventListener("pointermove", (e) => {
+      if (!this.isPointerDragging) return;
+      const now = performance.now();
+      const dx = e.clientX - this.lastDragX;
+      const dtSec = Math.max(0.001, (now - this.lastDragMs) / 1000);
+      const delta = dx * 0.012;
+      this.dragYaw += delta;
+      // Smoothed angular velocity for the release fling
+      this.dragVelocity = this.dragVelocity * 0.6 + (delta / dtSec) * 0.4;
+      this.lastDragX = e.clientX;
+      this.lastDragMs = now;
+    });
+    const endDrag = (e: PointerEvent) => {
+      if (!this.isPointerDragging) return;
       this.isPointerDragging = false;
-    });
+      // No fling if the pointer rested before release
+      if (performance.now() - this.lastDragMs > 90) this.dragVelocity = 0;
+      this.dragVelocity = Math.max(-14, Math.min(14, this.dragVelocity));
+      try {
+        this.canvas.releasePointerCapture(e.pointerId);
+      } catch {
+        /* ignore */
+      }
+    };
+    this.canvas.addEventListener("pointerup", endDrag);
+    this.canvas.addEventListener("pointercancel", endDrag);
     this.updateRenderState();
   }
 
@@ -200,6 +244,38 @@ export class SkinStageController {
 
   public resetCamera(): void {
     this.viewer.resetCameraPose();
+    // Ease the character back to the front along the shortest way
+    this.dragYaw = Math.atan2(Math.sin(this.dragYaw), Math.cos(this.dragYaw));
+    this.dragVelocity = 0;
+    this.resettingYaw = true;
+  }
+
+  public isWalking(): boolean {
+    return this.walking;
+  }
+
+  /** Soft contact shadow under the feet (feet sit at y = -16 in skinview3d space). */
+  private createGroundShadow(): void {
+    const size = 128;
+    const c = document.createElement("canvas");
+    c.width = size;
+    c.height = size;
+    const ctx = c.getContext("2d");
+    if (!ctx) return;
+    const g = ctx.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size / 2);
+    g.addColorStop(0, "rgba(0,0,0,0.62)");
+    g.addColorStop(0.45, "rgba(0,0,0,0.32)");
+    g.addColorStop(1, "rgba(0,0,0,0)");
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, size, size);
+    const tex = new THREE.CanvasTexture(c);
+    const mat = new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthWrite: false });
+    const mesh = new THREE.Mesh(new THREE.PlaneGeometry(22, 14), mat);
+    mesh.rotation.x = -Math.PI / 2;
+    mesh.position.y = -16.05;
+    mesh.renderOrder = -1;
+    this.viewer.scene.add(mesh);
+    this.groundShadow = mesh;
   }
 
   public syncToSlot(slot: HTMLElement | null): void {
@@ -600,8 +676,22 @@ export class SkinStageController {
         head.rotation.y = this.smoothHeadYaw;
         head.rotation.x = this.smoothHeadPitch;
       }
-      if (!this.isPointerDragging && this.viewer.playerWrapper) {
-        this.viewer.playerWrapper.rotation.y += (this.smoothHeadYaw * 0.28 - this.viewer.playerWrapper.rotation.y) * Math.min(1, dt * 5);
+      if (this.viewer.playerWrapper) {
+        if (!this.isPointerDragging) {
+          this.bodyFollowYaw += (this.smoothHeadYaw * 0.28 - this.bodyFollowYaw) * Math.min(1, dt * 5);
+          if (this.resettingYaw) {
+            this.dragYaw += (0 - this.dragYaw) * Math.min(1, dt * 9);
+            if (Math.abs(this.dragYaw) < 0.002) {
+              this.dragYaw = 0;
+              this.resettingYaw = false;
+            }
+          } else if (this.dragVelocity !== 0) {
+            this.dragYaw += this.dragVelocity * dt;
+            this.dragVelocity *= Math.exp(-4.5 * dt);
+            if (Math.abs(this.dragVelocity) < 0.02) this.dragVelocity = 0;
+          }
+        }
+        this.viewer.playerWrapper.rotation.y = this.dragYaw + this.bodyFollowYaw;
       }
 
       if (this.auraGroup) {
@@ -630,6 +720,12 @@ export class SkinStageController {
 
   public dispose(): void {
     cancelAnimationFrame(this.auraFrameId);
+    if (this.groundShadow) {
+      this.groundShadow.geometry.dispose();
+      const m = this.groundShadow.material as THREE.MeshBasicMaterial;
+      m.map?.dispose();
+      m.dispose();
+    }
     this.resizeObserver.disconnect();
     this.viewer.dispose();
   }

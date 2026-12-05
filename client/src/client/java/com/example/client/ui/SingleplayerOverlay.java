@@ -164,7 +164,15 @@ public class SingleplayerOverlay implements OverlayView {
 		WorldEntry entry = getSelected();
 		if (entry == null) return;
 		Minecraft mc = Minecraft.getInstance();
-		mc.createWorldOpenFlows().openWorld(entry.summary.getLevelId(), () -> com.example.client.compat.McCompat.setScreen(mc, this.parent));
+		Runnable openAction = () -> mc.createWorldOpenFlows().openWorld(
+			entry.summary.getLevelId(),
+			() -> com.example.client.compat.McCompat.setScreen(mc, this.parent)
+		);
+		if (this.parent != null) {
+			this.parent.startLaunchTransition(openAction);
+		} else {
+			openAction.run();
+		}
 	}
 
 	private void editSelected() {

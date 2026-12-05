@@ -168,6 +168,30 @@ public final class WorldVisualRenderer {
 		}
 	}
 
+	private static final int LOOT_DIAMOND = 1;
+	private static final int LOOT_NETHERITE = 2;
+	private static final int LOOT_EMERALD = 4;
+	private static final int LOOT_GOLD = 8;
+	private static final int LOOT_VALUABLE = 16;
+	/** Item → material flags, computed once per item type (was a toString + toLowerCase per item per frame). */
+	private static final java.util.IdentityHashMap<net.minecraft.world.item.Item, Integer> LOOT_CLASS = new java.util.IdentityHashMap<>();
+
+	private static int lootClass(net.minecraft.world.item.Item item) {
+		Integer cached = LOOT_CLASS.get(item);
+		if (cached != null) {
+			return cached;
+		}
+		String key = item.toString().toLowerCase(Locale.ROOT);
+		int c = 0;
+		if (key.contains("diamond")) c |= LOOT_DIAMOND;
+		if (key.contains("netherite")) c |= LOOT_NETHERITE;
+		if (key.contains("emerald")) c |= LOOT_EMERALD;
+		if (key.contains("gold")) c |= LOOT_GOLD;
+		if (c != 0 || key.contains("totem") || key.contains("elytra") || key.contains("beacon")) c |= LOOT_VALUABLE;
+		LOOT_CLASS.put(item, c);
+		return c;
+	}
+
 	private static void renderLootBeams(Minecraft mc, float partialTicks) {
 		var cfg = MagneticModules.config();
 		String mode = cfg.lootBeamRarityMode;
@@ -188,10 +212,8 @@ public final class WorldVisualRenderer {
 			boolean enchanted = stack.isEnchanted();
 			Rarity rarity = stack.getRarity();
 			boolean highRarity = rarity == Rarity.RARE || rarity == Rarity.EPIC || rarity == Rarity.UNCOMMON;
-			String itemKey = stack.getItem().toString().toLowerCase(Locale.ROOT);
-			boolean valuableOreOrGear = itemKey.contains("diamond") || itemKey.contains("netherite")
-				|| itemKey.contains("emerald") || itemKey.contains("totem") || itemKey.contains("elytra")
-				|| itemKey.contains("gold") || itemKey.contains("beacon");
+			int lootClass = lootClass(stack.getItem());
+			boolean valuableOreOrGear = (lootClass & LOOT_VALUABLE) != 0;
 
 			if ("ENCHANTED_ONLY".equals(mode) && !enchanted && rarity != Rarity.EPIC && rarity != Rarity.RARE) {
 				continue;
@@ -203,13 +225,13 @@ public final class WorldVisualRenderer {
 			int rgb;
 			if (enchanted || rarity == Rarity.EPIC) {
 				rgb = 0xC084FC;
-			} else if (itemKey.contains("diamond") || rarity == Rarity.RARE) {
+			} else if ((lootClass & LOOT_DIAMOND) != 0 || rarity == Rarity.RARE) {
 				rgb = 0x38BDF8;
-			} else if (itemKey.contains("emerald")) {
+			} else if ((lootClass & LOOT_EMERALD) != 0) {
 				rgb = 0x4ADE80;
-			} else if (itemKey.contains("netherite")) {
+			} else if ((lootClass & LOOT_NETHERITE) != 0) {
 				rgb = 0xFB7185;
-			} else if (itemKey.contains("gold")) {
+			} else if ((lootClass & LOOT_GOLD) != 0) {
 				rgb = 0xFACC15;
 			} else {
 				rgb = 0xE2E8F0;

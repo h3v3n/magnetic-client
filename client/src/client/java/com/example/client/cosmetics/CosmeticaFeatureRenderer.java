@@ -243,7 +243,7 @@ public class CosmeticaFeatureRenderer extends RenderLayer<AvatarRenderState, Pla
 			poseStack,
 			RenderTypes.entityCutout(capeTex),
 			(rootPose, consumer) -> {
-				PoseStack local = new PoseStack();
+				PoseStack local = LOCAL_POSE_STACK.get();
 				local.last().set(rootPose);
 				local.scale(1.0F / 16.0F, 1.0F / 16.0F, 1.0F / 16.0F);
 
@@ -339,7 +339,7 @@ public class CosmeticaFeatureRenderer extends RenderLayer<AvatarRenderState, Pla
 			poseStack,
 			RenderTypes.entityCutout(tex),
 			(rootPose, consumer) -> {
-				PoseStack local = new PoseStack();
+				PoseStack local = LOCAL_POSE_STACK.get();
 				local.last().set(rootPose);
 				local.scale(1.0F / 16.0F, 1.0F / 16.0F, 1.0F / 16.0F);
 				local.last().rotate(Axis.ZP.rotationDegrees(180.0F));
@@ -436,6 +436,8 @@ public class CosmeticaFeatureRenderer extends RenderLayer<AvatarRenderState, Pla
 		}
 	}
 
+	private static final ThreadLocal<PoseStack> LOCAL_POSE_STACK = ThreadLocal.withInitial(PoseStack::new);
+
 	private static void emitQuad(PoseStack.Pose pose, VertexConsumer consumer, int lightCoords,
 								 float x0, float y0, float z0,
 								 float x1, float y1, float z1,
@@ -443,22 +445,22 @@ public class CosmeticaFeatureRenderer extends RenderLayer<AvatarRenderState, Pla
 								 float x3, float y3, float z3,
 								 float nx, float ny, float nz,
 								 BlockbenchModelParser.FaceSpec f) {
-		float[] us = {f.u1(), f.u1(), f.u2(), f.u2()};
-		float[] vs = {f.v1(), f.v2(), f.v2(), f.v1()};
-		int rotSteps = Math.floorMod(f.rotation() / 90, 4);
+		float u1 = f.u1(), v1 = f.v1(), u2 = f.u2(), v2 = f.v2();
+		float qu0, qv0, qu1, qv1, qu2, qv2, qu3, qv3;
+		switch (Math.floorMod(f.rotation() / 90, 4)) {
+			case 1 -> { qu0 = u1; qv0 = v2; qu1 = u2; qv1 = v2; qu2 = u2; qv2 = v1; qu3 = u1; qv3 = v1; }
+			case 2 -> { qu0 = u2; qv0 = v2; qu1 = u2; qv1 = v1; qu2 = u1; qv2 = v1; qu3 = u1; qv3 = v2; }
+			case 3 -> { qu0 = u2; qv0 = v1; qu1 = u1; qv1 = v1; qu2 = u1; qv2 = v2; qu3 = u2; qv3 = v2; }
+			default -> { qu0 = u1; qv0 = v1; qu1 = u1; qv1 = v2; qu2 = u2; qv2 = v2; qu3 = u2; qv3 = v1; }
+		}
 
-		int i0 = rotSteps;
-		int i1 = (1 + rotSteps) & 3;
-		int i2 = (2 + rotSteps) & 3;
-		int i3 = (3 + rotSteps) & 3;
-
-		consumer.addVertex(pose, x0, y0, z0).setColor(255, 255, 255, 255).setUv(us[i0], vs[i0])
+		consumer.addVertex(pose, x0, y0, z0).setColor(255, 255, 255, 255).setUv(qu0, qv0)
 			.setOverlay(OverlayTexture.NO_OVERLAY).setLight(lightCoords).setNormal(pose, nx, ny, nz);
-		consumer.addVertex(pose, x1, y1, z1).setColor(255, 255, 255, 255).setUv(us[i1], vs[i1])
+		consumer.addVertex(pose, x1, y1, z1).setColor(255, 255, 255, 255).setUv(qu1, qv1)
 			.setOverlay(OverlayTexture.NO_OVERLAY).setLight(lightCoords).setNormal(pose, nx, ny, nz);
-		consumer.addVertex(pose, x2, y2, z2).setColor(255, 255, 255, 255).setUv(us[i2], vs[i2])
+		consumer.addVertex(pose, x2, y2, z2).setColor(255, 255, 255, 255).setUv(qu2, qv2)
 			.setOverlay(OverlayTexture.NO_OVERLAY).setLight(lightCoords).setNormal(pose, nx, ny, nz);
-		consumer.addVertex(pose, x3, y3, z3).setColor(255, 255, 255, 255).setUv(us[i3], vs[i3])
+		consumer.addVertex(pose, x3, y3, z3).setColor(255, 255, 255, 255).setUv(qu3, qv3)
 			.setOverlay(OverlayTexture.NO_OVERLAY).setLight(lightCoords).setNormal(pose, nx, ny, nz);
 	}
 

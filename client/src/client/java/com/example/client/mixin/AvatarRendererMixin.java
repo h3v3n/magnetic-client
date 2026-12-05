@@ -64,6 +64,15 @@ public abstract class AvatarRendererMixin<AvatarlikeEntity extends Avatar & Clie
 		super(context, model, shadowRadius);
 	}
 
+	/** Kill Effects: drop armor / cape / cosmetics layers during the clone's final fade. */
+	@Inject(method = "shouldRenderLayers(Lnet/minecraft/client/renderer/entity/state/AvatarRenderState;)Z", at = @At("RETURN"), cancellable = true)
+	private void magnetic$killEffectLayers(AvatarRenderState state, org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable<Boolean> cir) {
+		com.example.client.modules.visual.KillEffectPose pose = ((com.example.client.modules.visual.KillEffectStateAccess) state).magnetic$getKillPose();
+		if (pose != null && pose.hideLayers) {
+			cir.setReturnValue(false);
+		}
+	}
+
 	@Inject(method = "<init>", at = @At("RETURN"))
 	private void magnetic$attachCosmeticsLayer(EntityRendererProvider.Context context, boolean slimSteve, CallbackInfo ci) {
 		@SuppressWarnings("unchecked")

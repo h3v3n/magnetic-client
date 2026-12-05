@@ -1,6 +1,7 @@
 package com.example.client.modules.hud;
 
 import com.example.client.modules.MagneticModules;
+import com.example.client.render.MotionEngine;
 import com.example.client.render.Render2D;
 import com.example.client.render.SmoothFontRenderer;
 import com.example.client.ui.MagneticTheme;
@@ -20,6 +21,7 @@ import net.minecraft.world.scores.Scoreboard;
 
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -84,100 +86,100 @@ public final class ScoreboardAndBossHud {
 			entries.add(new Entry(name, scoreComp, scoreW));
 		}
 
-		float boxW = Math.max(106.0F, maxW + 10.0F);
-		float boxH = 18.0F + entries.size() * 10.5F + 6.0F;
+		float padX = 10.0F;
+		float headerH = 22.0F;
+		float rowH = 10.5F;
+		float boxW = Math.max(110.0F, maxW + padX * 2.0F - 4.0F);
+		float boxH = headerH + entries.size() * rowH + 8.0F;
 		lastScoreboardW = boxW;
 		lastScoreboardH = boxH;
 
-		MagneticModules.ModuleState st = MagneticModules.state(MagneticModules.ModuleId.SCOREBOARD_HUD);
-		float scale = MagneticModules.hudScale(MagneticModules.ModuleId.SCOREBOARD_HUD);
 		int accent = MagneticModules.resolveWidgetAccent(MagneticModules.ModuleId.SCOREBOARD_HUD, globalAccent);
 		float sw = graphics.guiWidth();
 		float sh = graphics.guiHeight();
-		float x = Mth.clamp(st.hudX, 4.0F, Math.max(4.0F, sw - boxW * scale - 4.0F));
-		float y = Mth.clamp(st.hudY, 4.0F, Math.max(4.0F, sh - boxH * scale - 4.0F));
+		if (!HudGlass.begin(graphics, MagneticModules.ModuleId.SCOREBOARD_HUD, boxW, boxH, sw, sh, 1.0F)) {
+			return true;
+		}
+		HudGlass.background(graphics, MagneticModules.ModuleId.SCOREBOARD_HUD, 0.0F, 0.0F, boxW, boxH, HudGlass.RADIUS_CARD, accent);
 
-		graphics.pose().pushMatrix();
-		graphics.pose().translate(x, y);
-		graphics.pose().scale(scale, scale);
-
-		Render2D.drawHudWidgetBackground(graphics, MagneticModules.ModuleId.SCOREBOARD_HUD, 0.0F, 0.0F, boxW, boxH, 9.0F, accent);
-
-		// Title bar accent underline
+		// Title + hairline separator fading out to both sides (accent in the middle)
 		int titleW = font.width(title);
-		graphics.text(font, title, Math.round((boxW - titleW) * 0.5F), 6, 0xFFFFFFFF, true);
-		Render2D.drawRoundedRect(graphics, 8.0F, 17.5F, boxW - 16.0F, 1.0F, 0.5F, Render2D.withAlpha(accent, 110));
+		graphics.text(font, title, Math.round((boxW - titleW) * 0.5F), 7, 0xFFFFFFFF, false);
+		float sepY = headerH - 4.0F;
+		float sepHalf = (boxW - padX * 2.0F) * 0.5F;
+		Render2D.fillGradientHorizontal(graphics, padX, sepY, sepHalf, 1.0F, 0x00FFFFFF, Render2D.withAlpha(accent, 120));
+		Render2D.fillGradientHorizontal(graphics, padX + sepHalf, sepY, sepHalf, 1.0F, Render2D.withAlpha(accent, 120), 0x00FFFFFF);
 
-		float rowY = 21.0F;
+		float rowY = headerH;
 		for (Entry e : entries) {
-			graphics.text(font, e.name(), 8, Math.round(rowY), 0xFFE4E4E7, false);
+			graphics.text(font, e.name(), Math.round(padX), Math.round(rowY), 0xFFE4E4E7, false);
 			if (!hideNumbers && e.scoreW() > 0) {
-				graphics.text(font, e.score(), Math.round(boxW - e.scoreW() - 8.0F), Math.round(rowY), 0xFFF87171, false);
+				graphics.text(font, e.score(), Math.round(boxW - e.scoreW() - padX), Math.round(rowY), 0xFFF87171, false);
 			}
-			rowY += 10.5F;
+			rowY += rowH;
 		}
 
-		graphics.pose().popMatrix();
+		HudGlass.end(graphics);
 		return true;
 	}
+
+	/** Smoothed displayed progress per boss bar (value glides instead of jumping on damage). */
+	private static final Map<UUID, float[]> BOSS_SMOOTH = new HashMap<>();
 
 	public static boolean renderBossBars(Minecraft mc, GuiGraphicsExtractor graphics, Map<UUID, LerpingBossEvent> events, int globalAccent) {
 		if (!MagneticModules.isEnabled(MagneticModules.ModuleId.BOSS_BAR)) {
 			return false;
 		}
 		if (events == null || events.isEmpty() || mc == null) {
+			BOSS_SMOOTH.clear();
 			return true; // Suppress vanilla while nothing to draw
 		}
+		BOSS_SMOOTH.keySet().retainAll(events.keySet());
 
-		MagneticModules.ModuleState st = MagneticModules.state(MagneticModules.ModuleId.BOSS_BAR);
-		float scale = MagneticModules.hudScale(MagneticModules.ModuleId.BOSS_BAR);
 		int accent = MagneticModules.resolveWidgetAccent(MagneticModules.ModuleId.BOSS_BAR, globalAccent);
 		boolean hideBg = MagneticModules.config().bossBarHideBackground;
 
 		int count = Math.min(3, events.size());
-		float cardW = 198.0F;
-		float rowH = 22.0F;
-		float totalH = 10.0F + count * rowH;
+		float cardW = 196.0F;
+		float rowH = 20.0F;
+		float totalH = 8.0F + count * rowH;
 		lastBossBarW = cardW;
 		lastBossBarH = totalH;
 
 		float sw = graphics.guiWidth();
 		float sh = graphics.guiHeight();
-		float bx = Mth.clamp(st.hudX, 4.0F, Math.max(4.0F, sw - cardW * scale - 4.0F));
-		float by = Mth.clamp(st.hudY, 4.0F, Math.max(4.0F, sh - totalH * scale - 4.0F));
-
-		graphics.pose().pushMatrix();
-		graphics.pose().translate(bx, by);
-		graphics.pose().scale(scale, scale);
-
+		if (!HudGlass.begin(graphics, MagneticModules.ModuleId.BOSS_BAR, cardW, totalH, sw, sh, 1.0F)) {
+			return true;
+		}
 		if (!hideBg) {
-			Render2D.drawHudWidgetBackground(graphics, MagneticModules.ModuleId.BOSS_BAR, 0.0F, 0.0F, cardW, totalH, 9.0F, accent);
+			HudGlass.background(graphics, MagneticModules.ModuleId.BOSS_BAR, 0.0F, 0.0F, cardW, totalH, HudGlass.RADIUS_CARD, accent);
 		}
 
-		float yOff = 6.0F;
+		float yOff = 5.5F;
 		int drawn = 0;
-		for (LerpingBossEvent event : events.values()) {
+		for (Map.Entry<UUID, LerpingBossEvent> me : events.entrySet()) {
 			if (drawn >= count) {
 				break;
 			}
+			LerpingBossEvent event = me.getValue();
 			Component msg = event.getName();
 			int textW = mc.font.width(msg);
-			graphics.text(mc.font, msg, Math.round((cardW - textW) * 0.5F), Math.round(yOff), 0xFFF4F4F5, true);
+			graphics.text(mc.font, msg, Math.round((cardW - textW) * 0.5F), Math.round(yOff), 0xFFF4F4F5, hideBg);
 
-			float barX = 10.0F;
+			float target = Mth.clamp(event.getProgress(), 0.0F, 1.0F);
+			float[] sm = BOSS_SMOOTH.computeIfAbsent(me.getKey(), k -> new float[]{target});
+			sm[0] += (target - sm[0]) * MotionEngine.smoothFactor(7.0F);
+			if (Math.abs(target - sm[0]) < 0.0005F) sm[0] = target;
+
+			float barX = 12.0F;
 			float barY = yOff + 11.0F;
-			float barW = cardW - 20.0F;
-			int barColor = mapBossColor(event.getColor(), accent);
-			if (!hideBg) {
-				Render2D.drawRoundedRect(graphics, barX, barY, barW, 5.0F, 2.5F, 0x80101218);
-			}
-			float progW = Math.max(2.0F, barW * Mth.clamp(event.getProgress(), 0.0F, 1.0F));
-			Render2D.drawRoundedRect(graphics, barX, barY, progW, 5.0F, 2.5F, barColor);
+			float barW = cardW - 24.0F;
+			HudGlass.bar(graphics, barX, barY, barW, 3.0F, sm[0], mapBossColor(event.getColor(), accent));
 			yOff += rowH;
 			drawn++;
 		}
 
-		graphics.pose().popMatrix();
+		HudGlass.end(graphics);
 		return true;
 	}
 

@@ -144,7 +144,14 @@ public class MultiplayerOverlay implements OverlayView {
 		if (data == null || data.ip == null || data.ip.isBlank()) return;
 		Minecraft mc = Minecraft.getInstance();
 		this.pinger.removeAll();
-		ConnectScreen.startConnecting(this.parent, mc, ServerAddress.parseString(data.ip), data, false, null);
+		Runnable connectAction = () -> ConnectScreen.startConnecting(
+			this.parent, mc, ServerAddress.parseString(data.ip), data, false, null
+		);
+		if (this.parent != null) {
+			this.parent.startLaunchTransition(connectAction);
+		} else {
+			connectAction.run();
+		}
 	}
 
 	private void removeSelected() {

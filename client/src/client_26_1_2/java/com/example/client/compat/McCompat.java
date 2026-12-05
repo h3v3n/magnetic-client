@@ -97,8 +97,35 @@ public final class McCompat {
 		return mc.levelRenderer != null ? mc.levelRenderer.getEntityStatistics() : null;
 	}
 
+	/** First-person arm swing progress (0..1), a.k.a. swingProgress / attackAnim. */
+	public static float swingProgress(net.minecraft.world.entity.LivingEntity entity, float partialTicks) {
+		return entity.getAttackAnim(partialTicks);
+	}
+
+	/**
+	 * Singleplayer "share" screen from the pause menu: Open to LAN (26.1.2) / World Options (26.3).
+	 * Returns {@code null} when unavailable (multiplayer, already published...).
+	 */
+	public static @Nullable Screen createWorldShareScreen(Minecraft mc, Screen parent) {
+		if (mc.hasSingleplayerServer() && mc.getSingleplayerServer() != null && !mc.getSingleplayerServer().isPublished()) {
+			return new net.minecraft.client.gui.screens.ShareToLanScreen(parent);
+		}
+		return null;
+	}
+
+	public static String worldShareLabel() {
+		return com.example.client.ui.MagneticI18n.tr("Open to LAN", "Udostępnij w LAN");
+	}
+
 	public static float worldPartialTicks(Minecraft mc, LevelRenderContext ctx) {
 		return mc.getDeltaTracker().getGameTimeDeltaPartialTick(false);
+	}
+
+	/** Version-neutral {@code submitModel} (26.1.2 has an extra crumbling-overlay argument). */
+	public static <S> void submitModel(OrderedSubmitNodeCollector collector, net.minecraft.client.model.Model<? super S> model, S state,
+									   PoseStack poseStack, RenderType renderType, int light, int overlay, int color) {
+		collector.submitModel(model, state, poseStack, renderType, light, overlay, color,
+			(net.minecraft.client.renderer.feature.ModelFeatureRenderer.CrumblingOverlay) null);
 	}
 
 	public static void submitModelPart(OrderedSubmitNodeCollector collector, ModelPart part, PoseStack poseStack,
@@ -197,7 +224,7 @@ public final class McCompat {
 			try (java.io.InputStream in = sup.get()) {
 				com.mojang.blaze3d.platform.NativeImage img = com.mojang.blaze3d.platform.NativeImage.read(in);
 				String safe = pack.getId().toLowerCase(java.util.Locale.ROOT).replaceAll("[^a-z0-9_.-]", "_");
-				Identifier iconId = Identifier.fromNamespaceAndPath("modid", "textures/pack_icon/" + safe + ".png");
+				Identifier iconId = Identifier.fromNamespaceAndPath("magnetic-client", "textures/pack_icon/" + safe + ".png");
 				mc.getTextureManager().register(iconId, new net.minecraft.client.renderer.texture.DynamicTexture(() -> "pack_" + safe, img));
 				return iconId;
 			}

@@ -6,6 +6,7 @@ import net.minecraft.client.gui.screens.DeathScreen;
 import net.minecraft.core.BlockPos;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.UUID;
 
@@ -19,6 +20,12 @@ public final class WaypointManager {
 	};
 
 	private static boolean wasDeadOrDeathScreen = false;
+	private static String cachedWorldKey = "";
+	private static String cachedDimension = "";
+	private static int cachedWaypointCount = -1;
+	private static boolean cacheDirty = true;
+	private static List<MagneticModules.WaypointEntry> cachedForWorld = Collections.emptyList();
+	private static List<MagneticModules.WaypointEntry> cachedActive = Collections.emptyList();
 
 	private WaypointManager() {
 	}
@@ -43,28 +50,48 @@ public final class WaypointManager {
 		return mc.level.dimension().identifier().toString();
 	}
 
-	public static List<MagneticModules.WaypointEntry> getWaypointsForCurrentWorld(Minecraft mc) {
+	private static void ensureCache(Minecraft mc) {
+		List<MagneticModules.WaypointEntry> allWaypoints = MagneticModules.config().waypoints;
+		if (allWaypoints.isEmpty()) {
+			cachedForWorld = Collections.emptyList();
+			cachedActive = Collections.emptyList();
+			cachedWaypointCount = 0;
+			cacheDirty = false;
+			return;
+		}
 		String wk = resolveWorldKey(mc);
 		String dim = resolveDimension(mc);
-		List<MagneticModules.WaypointEntry> list = new ArrayList<>();
-		for (MagneticModules.WaypointEntry w : MagneticModules.config().waypoints) {
+		int count = allWaypoints.size();
+		if (!cacheDirty && count == cachedWaypointCount && wk.equals(cachedWorldKey) && dim.equals(cachedDimension)) {
+			return;
+		}
+		List<MagneticModules.WaypointEntry> worldList = new ArrayList<>();
+		List<MagneticModules.WaypointEntry> activeList = new ArrayList<>();
+		for (MagneticModules.WaypointEntry w : allWaypoints) {
 			if ((w.worldKey == null || w.worldKey.isEmpty() || wk.equals(w.worldKey))
 				&& (w.dimension == null || w.dimension.isEmpty() || dim.equals(w.dimension))) {
-				list.add(w);
+				worldList.add(w);
+				if (w.enabled) {
+					activeList.add(w);
+				}
 			}
 		}
-		return list;
+		cachedWorldKey = wk;
+		cachedDimension = dim;
+		cachedWaypointCount = count;
+		cachedForWorld = worldList;
+		cachedActive = activeList;
+		cacheDirty = false;
+	}
+
+	public static List<MagneticModules.WaypointEntry> getWaypointsForCurrentWorld(Minecraft mc) {
+		ensureCache(mc);
+		return cachedForWorld;
 	}
 
 	public static List<MagneticModules.WaypointEntry> getActiveWaypoints(Minecraft mc) {
-		List<MagneticModules.WaypointEntry> all = getWaypointsForCurrentWorld(mc);
-		List<MagneticModules.WaypointEntry> active = new ArrayList<>();
-		for (MagneticModules.WaypointEntry w : all) {
-			if (w.enabled) {
-				active.add(w);
-			}
-		}
-		return active;
+		ensureCache(mc);
+		return cachedActive;
 	}
 
 	public static MagneticModules.WaypointEntry addHere(Minecraft mc, String name, int color, boolean deathPoint) {
@@ -83,12 +110,14 @@ public final class WaypointManager {
 		entry.enabled = true;
 		entry.deathPoint = deathPoint;
 		MagneticModules.config().waypoints.add(entry);
+		cacheDirty = true;
 		MagneticModules.save();
 		return entry;
 	}
 
 	public static void removeWaypoint(String id) {
 		MagneticModules.config().waypoints.removeIf(w -> id != null && id.equals(w.id));
+		cacheDirty = true;
 		MagneticModules.save();
 	}
 
@@ -96,6 +125,7 @@ public final class WaypointManager {
 		for (MagneticModules.WaypointEntry w : MagneticModules.config().waypoints) {
 			if (id != null && id.equals(w.id)) {
 				w.enabled = !w.enabled;
+				cacheDirty = true;
 				MagneticModules.save();
 				return;
 			}
@@ -138,6 +168,7 @@ public final class WaypointManager {
 				String wk = resolveWorldKey(mc);
 				String dim = resolveDimension(mc);
 				MagneticModules.config().waypoints.removeIf(w -> w.deathPoint && wk.equals(w.worldKey) && dim.equals(w.dimension));
+				cacheDirty = true;
 				addHere(mc, com.example.client.ui.MagneticI18n.tr("Death", "Śmierć"), 0xFFEF4444, true);
 			}
 		} else if (!deadNow) {

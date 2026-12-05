@@ -140,8 +140,8 @@ public final class PanoramaManager {
 			if (hasAllSixFaces(folder)) {
 				return loadFromDisk(folder);
 			}
-			// Try mod bundled panorama resources assets/modid/textures/gui/title/background/<folderName>/panorama
-			Identifier modBase = Identifier.fromNamespaceAndPath("modid", "textures/gui/title/background/" + this.folderName + "/panorama");
+			// Try mod bundled panorama resources assets/magnetic-client/textures/gui/title/background/<folderName>/panorama
+			Identifier modBase = Identifier.fromNamespaceAndPath("magnetic-client", "textures/gui/title/background/" + this.folderName + "/panorama");
 			if (hasResource(resourceManager, modBase.withSuffix("_0.png"))) {
 				try {
 					return loadFromResources(resourceManager, modBase);

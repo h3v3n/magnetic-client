@@ -22,7 +22,7 @@ import java.util.Locale;
 public final class CustomImageManager {
 	private static final Logger LOGGER = LoggerFactory.getLogger("CustomImageManager");
 	public static final Path HUD_IMAGES_DIR = Path.of(System.getProperty("user.home"), ".magnetic-client", "hud-images");
-	private static final Identifier TEX_ID = Identifier.fromNamespaceAndPath("modid", "hud/custom_image");
+	private static final Identifier TEX_ID = Identifier.fromNamespaceAndPath("magnetic-client", "hud/custom_image");
 
 	private static String loadedFileName = "";
 	private static long loadedModifiedMs = -1L;

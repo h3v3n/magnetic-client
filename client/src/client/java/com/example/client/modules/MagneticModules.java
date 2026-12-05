@@ -184,6 +184,15 @@ public final class MagneticModules {
 		SMOOTH_VISUALS("smooth_visuals", "Smooth Sneak & 1.7", "Smooth Sneak & 1.7",
 			"Smooth sneak eye height interpolation and classic 1.7 blockhit",
 			"Płynne kucanie kamery i klasyczne animacje miecza 1.7", Category.VISUAL, false, true, 0, 0),
+		SPIRIT_WISPS("spirit_wisps", "Spirit Wisps", "Duszki 3D",
+			"Glowing 3D wisps orbiting you, all players or your last attacked target",
+			"Świetliste duszki 3D krążące wokół Ciebie, graczy lub ostatnio uderzonego celu", Category.VISUAL, false, false, 0, 0),
+		KILL_EFFECTS("kill_effects", "Kill Effects", "Efekty zabójstw",
+			"Client-side death animations for other players: Angel ascension or Black Hole",
+			"Klienckie animacje śmierci innych graczy: wniebowstąpienie (Angel) lub czarna dziura", Category.VISUAL, false, false, 0, 0),
+		HAND_GLOW("hand_glow", "Hand Glow", "Hand Glow",
+			"Neon contour glow around your first-person hand and item, with motion smoke",
+			"Neonowa poświata wokół obrysu ręki i przedmiotu w 1. osobie oraz dym przy ruchu", Category.VISUAL, false, false, 0, 0),
 		MODERN_HOTBAR_INV("modern_hotbar_inv", "Modern Hotbar & Inv", "Nowoczesny Hotbar i EQ",
 			"Frosted glass hotbar and inventory screen with background blur",
 			"Szklany hotbar oraz ekwipunek z rozmyciem tła", Category.VISUAL, false, true, 0, 0),
@@ -317,6 +326,10 @@ public final class MagneticModules {
 		public String quickWaypointKeyName;
 		public boolean snapHudToGrid = true;
 		public boolean hudRealTimeBlur = true;
+		public boolean onboardingCompleted = false;
+		// Performance diagnostics
+		public boolean perfProfilerOverlay = false;
+		public boolean perfLegacyRenderPaths = false;
 
 		// Smooth visuals & Hotbar
 		public boolean smoothSneak = true;
@@ -333,6 +346,7 @@ public final class MagneticModules {
 		// HUD Widget specifics (#1 - #24)
 		public String armorMode = "BOTH"; // PERCENT, VALUE, BAR, BOTH
 		public boolean armorShowHand = true;
+		public boolean keystrokesShowMouse = true;
 		public String potionMode = "CLASSIC"; // CLASSIC, COMPACT
 		public boolean positionShowNether = true;
 		public boolean positionShowDirection = true;
@@ -362,6 +376,29 @@ public final class MagneticModules {
 		public String lootBeamRarityMode = "ALL_RARE"; // ALL, ALL_RARE, ENCHANTED_ONLY
 		public float lootBeamHeight = 3.5F;
 		public float lootBeamAlpha = 0.80F;
+		public boolean handGlowSyncAccent = true;
+		public int handGlowColor = 0xFF7DD3FC;
+		public float handGlowThickness = 1.0F;
+		public float handGlowIntensity = 1.0F;
+		public float handGlowSmokeDensity = 1.0F;
+		public String spiritWispsTargetMode = "LOCAL"; // LOCAL, ALL_PLAYERS, ATTACKED
+		public boolean spiritWispsSyncAccent = true;
+		public int spiritWispsColor = 0xFF7DD3FC;
+		public int spiritWispsCount = 4;
+		public float spiritWispsSpeed = 1.0F;
+		public float spiritWispsGlowSize = 1.0F;
+		public float spiritWispsGlowIntensity = 1.0F;
+		public float spiritWispsAttackSeconds = 7.0F;
+		public boolean spiritWispsTrail = true;
+		public boolean spiritWispsHideFirstPerson = true;
+
+		// Kill Effects
+		public String killEffectsMode = "ANGEL"; // ANGEL, BLACK_HOLE
+		public boolean killEffectsSyncAccent = true;
+		public int killEffectsColor = 0xFFFFE6A8;
+		public float killEffectsDuration = 2.0F;
+		public boolean killEffectsParticles = true;
+		public boolean killEffectsSound = true;
 		public int hitboxColor = 0xFF38BDF8;
 		public int hitboxSightColor = 0xFFEF4444;
 		public boolean hitboxShowSightLine = true;
@@ -455,12 +492,16 @@ public final class MagneticModules {
 	private static int comboCount = 0;
 	private static long comboLastHitMs = 0L;
 	private static int lastAttackedEntityId = -1;
+	private static int lastAttackTargetId = -1;
+	private static long lastAttackTargetMs = 0L;
 
 	private static final Deque<Long> LEFT_CLICKS = new ArrayDeque<>();
 	private static final Deque<Long> RIGHT_CLICKS = new ArrayDeque<>();
 	private static final long[] LEFT_HIST_BUCKETS = new long[12];
 	private static final long[] RIGHT_HIST_BUCKETS = new long[12];
 	private static long lastBucketRollMs = 0L;
+	private static final ModuleId[] ALL_MODULES = ModuleId.values();
+	private static final ModuleState[] FAST_STATES = new ModuleState[ALL_MODULES.length];
 
 	private MagneticModules() {
 	}
@@ -502,11 +543,12 @@ public final class MagneticModules {
 			sample2.enabled = false;
 			data.autotexts.add(sample2);
 		}
-		for (ModuleId m : ModuleId.values()) {
+		for (ModuleId m : ALL_MODULES) {
 			ModuleState st = data.modules.computeIfAbsent(m.id, k -> new ModuleState(m.defaultEnabled, m.defaultHudX, m.defaultHudY));
 			if (st.hudScale <= 0.1F) {
 				st.hudScale = 1.0F;
 			}
+			FAST_STATES[m.ordinal()] = st;
 		}
 		if (data.customMusicMode == null || data.customMusicMode.isBlank()) {
 			data.customMusicMode = CustomMusicManager.MODE_CUSTOM_ONLY;
@@ -600,7 +642,12 @@ public final class MagneticModules {
 
 	public static ModuleState state(ModuleId id) {
 		ensureLoaded();
-		return data.modules.computeIfAbsent(id.id, k -> new ModuleState(id.defaultEnabled, id.defaultHudX, id.defaultHudY));
+		ModuleState st = FAST_STATES[id.ordinal()];
+		if (st == null) {
+			st = data.modules.computeIfAbsent(id.id, k -> new ModuleState(id.defaultEnabled, id.defaultHudX, id.defaultHudY));
+			FAST_STATES[id.ordinal()] = st;
+		}
+		return st;
 	}
 
 	public static boolean isEnabled(ModuleId id) {
@@ -641,13 +688,17 @@ public final class MagneticModules {
 	}
 
 	public static boolean shouldCaptureRealtimeHudBlur() {
+		return shouldCaptureRealtimeHudBlur(false);
+	}
+
+	public static boolean shouldCaptureRealtimeHudBlur(boolean chatScreenOpen) {
 		if (!config().hudRealTimeBlur) {
 			return false;
 		}
-		if (isModernHotbarEnabled() || (isEnabled(ModuleId.CHAT_VISUALS) && config().chatGlassBackground)) {
+		if (isModernHotbarEnabled() || (chatScreenOpen && isEnabled(ModuleId.CHAT_VISUALS) && config().chatGlassBackground)) {
 			return true;
 		}
-		for (ModuleId m : ModuleId.values()) {
+		for (ModuleId m : ALL_MODULES) {
 			if (m.hasHudWidget && isEnabled(m)) {
 				ModuleState st = state(m);
 				if (st.showBackground && st.useBlur) {
@@ -659,7 +710,14 @@ public final class MagneticModules {
 	}
 
 	public static boolean shouldCaptureStrongHudBlur() {
-		return (isEnabled(ModuleId.CHAT_VISUALS) && config().chatGlassBackground)
+		return shouldCaptureStrongHudBlur(false);
+	}
+
+	public static boolean shouldCaptureStrongHudBlur(boolean chatScreenOpen) {
+		if (!config().hudRealTimeBlur) {
+			return false;
+		}
+		return (chatScreenOpen && isEnabled(ModuleId.CHAT_VISUALS) && config().chatGlassBackground)
 			|| (isEnabled(ModuleId.SCOREBOARD_HUD) && state(ModuleId.SCOREBOARD_HUD).useBlur);
 	}
 
@@ -689,6 +747,18 @@ public final class MagneticModules {
 		}
 		lastAttackedEntityId = entityId;
 		comboLastHitMs = now;
+		lastAttackTargetId = entityId;
+		lastAttackTargetMs = now;
+	}
+
+	/** Entity id of the last entity attacked by the local player (-1 if none). */
+	public static int lastAttackTargetId() {
+		return lastAttackTargetId;
+	}
+
+	/** Wall-clock time (ms) of the last attack on {@link #lastAttackTargetId()}. */
+	public static long lastAttackTargetMs() {
+		return lastAttackTargetMs;
 	}
 
 	public static void recordDamageTaken() {
@@ -798,6 +868,7 @@ public final class MagneticModules {
 			}
 			case BOSS_BAR -> list.add(new ToggleDef(tr("Hide Boss Bar Background & Border", "Ukryj tło i ramkę paska Bossa"), () -> cfg.bossBarHideBackground, v -> { cfg.bossBarHideBackground = v; save(); }));
 			case CPS -> list.add(new ToggleDef(tr("Live Mini Bar Chart", "Mini wykres słupkowy na żywo"), () -> cfg.cpsShowChart, v -> { cfg.cpsShowChart = v; save(); }));
+			case KEYSTROKES -> list.add(new ToggleDef(tr("LMB / RMB Row with CPS", "Rząd LPM / PPM z CPS"), () -> cfg.keystrokesShowMouse, v -> { cfg.keystrokesShowMouse = v; save(); }));
 			case CUSTOM_IMAGE -> {
 				list.add(new TextDef(tr("PNG File (~/.magnetic-client/hud-images/)", "Plik PNG (~/.magnetic-client/hud-images/)"), 48, () -> cfg.customImageFile, v -> { cfg.customImageFile = v; save(); }));
 				list.add(new SliderDef(tr("Image Width", "Szerokość obrazu"), 32.0F, 240.0F, 4.0F, " px", () -> cfg.customImageWidth, v -> { cfg.customImageWidth = (float) v; save(); }));
@@ -895,6 +966,66 @@ public final class MagneticModules {
 				list.add(new ToggleDef(tr("Smooth Camera Sneak (180 ms)", "Płynne kucanie kamery (180 ms)"), () -> cfg.smoothSneak, v -> { cfg.smoothSneak = v; save(); }));
 				list.add(new ToggleDef(tr("Classic 1.7 Blockhit Animations", "Klasyczne animacje blokowania 1.7"), () -> cfg.oldBlockHitVisual, v -> { cfg.oldBlockHitVisual = v; save(); }));
 			}
+			case HAND_GLOW -> {
+				list.add(new ToggleDef(tr("Sync With Client Accent", "Synchronizuj z kolorem akcentu"),
+					() -> cfg.handGlowSyncAccent, v -> { cfg.handGlowSyncAccent = v; save(); }));
+				if (!cfg.handGlowSyncAccent) {
+					list.add(new ColorDef(tr("Glow Color", "Kolor poświaty"), () -> cfg.handGlowColor,
+						c -> { cfg.handGlowColor = 0xFF000000 | c; save(); }, false));
+				}
+				list.add(new SliderDef(tr("Contour Thickness", "Grubość obwodu"), 0.25F, 3.0F, 0.05F, "x",
+					() -> cfg.handGlowThickness, v -> { cfg.handGlowThickness = (float) v; save(); }));
+				list.add(new SliderDef(tr("Contour Intensity", "Intensywność obwodu"), 0.0F, 3.0F, 0.05F, "x",
+					() -> cfg.handGlowIntensity, v -> { cfg.handGlowIntensity = (float) v; save(); }));
+				list.add(new SliderDef(tr("Motion Smoke Density", "Gęstość dymu przy ruchu"), 0.0F, 3.0F, 0.05F, "x",
+					() -> cfg.handGlowSmokeDensity, v -> { cfg.handGlowSmokeDensity = (float) v; save(); }));
+			}
+			case KILL_EFFECTS -> {
+				list.add(new ChoiceDef(tr("Mode", "Tryb"),
+					List.of("ANGEL", "BLACK_HOLE"),
+					List.of(tr("Angel", "Anioł"), tr("Black Hole", "Czarna dziura")),
+					() -> cfg.killEffectsMode, v -> { cfg.killEffectsMode = v; save(); }));
+				list.add(new ToggleDef(tr("Accent Color Sync", "Synchronizuj z kolorem akcentu"),
+					() -> cfg.killEffectsSyncAccent, v -> { cfg.killEffectsSyncAccent = v; save(); }));
+				if (!cfg.killEffectsSyncAccent) {
+					list.add(new ColorDef(tr("Custom Color", "Własny kolor"), () -> cfg.killEffectsColor,
+						c -> { cfg.killEffectsColor = 0xFF000000 | c; save(); }, false));
+				}
+				list.add(new SliderDef(tr("Duration", "Czas trwania"), 1.0F, 3.0F, 0.1F, " s",
+					() -> cfg.killEffectsDuration, v -> { cfg.killEffectsDuration = (float) v; save(); }));
+				list.add(new ToggleDef(tr("Particles", "Cząsteczki"),
+					() -> cfg.killEffectsParticles, v -> { cfg.killEffectsParticles = v; save(); }));
+				list.add(new ToggleDef(tr("Sound Effect", "Efekt dźwiękowy"),
+					() -> cfg.killEffectsSound, v -> { cfg.killEffectsSound = v; save(); }));
+			}
+			case SPIRIT_WISPS -> {
+				list.add(new ChoiceDef(tr("Target Mode", "Tryb celu"),
+					List.of("LOCAL", "ALL_PLAYERS", "ATTACKED"),
+					List.of(tr("Local Player", "Tylko gracz"), tr("All Players", "Wszyscy gracze"), tr("Attacked Target", "Ostatnio uderzony cel")),
+					() -> cfg.spiritWispsTargetMode, v -> { cfg.spiritWispsTargetMode = v; save(); }));
+				if ("ATTACKED".equals(cfg.spiritWispsTargetMode)) {
+					list.add(new SliderDef(tr("Follow Target For", "Śledź cel przez"), 3.0F, 15.0F, 0.5F, " s",
+						() -> cfg.spiritWispsAttackSeconds, v -> { cfg.spiritWispsAttackSeconds = (float) v; save(); }));
+				}
+				list.add(new ToggleDef(tr("Sync With Client Accent", "Synchronizuj z kolorem akcentu"),
+					() -> cfg.spiritWispsSyncAccent, v -> { cfg.spiritWispsSyncAccent = v; save(); }));
+				if (!cfg.spiritWispsSyncAccent) {
+					list.add(new ColorDef(tr("Wisp Color", "Kolor duszków"), () -> cfg.spiritWispsColor,
+						c -> { cfg.spiritWispsColor = 0xFF000000 | c; save(); }, false));
+				}
+				list.add(new SliderDef(tr("Wisp Count", "Liczba duszków"), 2.0F, 8.0F, 1.0F, "",
+					() -> cfg.spiritWispsCount, v -> { cfg.spiritWispsCount = (int) Math.round(v); save(); }));
+				list.add(new SliderDef(tr("Orbit Speed", "Prędkość orbity"), 0.25F, 3.0F, 0.05F, "x",
+					() -> cfg.spiritWispsSpeed, v -> { cfg.spiritWispsSpeed = (float) v; save(); }));
+				list.add(new SliderDef(tr("Glow Size", "Rozmiar poświaty"), 0.25F, 2.5F, 0.05F, "x",
+					() -> cfg.spiritWispsGlowSize, v -> { cfg.spiritWispsGlowSize = (float) v; save(); }));
+				list.add(new SliderDef(tr("Glow Intensity", "Intensywność poświaty"), 0.2F, 2.0F, 0.05F, "x",
+					() -> cfg.spiritWispsGlowIntensity, v -> { cfg.spiritWispsGlowIntensity = (float) v; save(); }));
+				list.add(new ToggleDef(tr("Ribbon Motion Trail", "Smuga ruchu (ribbon trail)"),
+					() -> cfg.spiritWispsTrail, v -> { cfg.spiritWispsTrail = v; save(); }));
+				list.add(new ToggleDef(tr("Hide Own Wisps In First Person", "Ukryj własne duszki w 1. osobie"),
+					() -> cfg.spiritWispsHideFirstPerson, v -> { cfg.spiritWispsHideFirstPerson = v; save(); }));
+			}
 			case MODERN_HOTBAR_INV -> {
 				list.add(new ToggleDef(tr("Modern Glass Hotbar", "Nowoczesny Hotbar"), () -> cfg.modernHotbarBlur, v -> { cfg.modernHotbarBlur = v; save(); }));
 				list.add(new ToggleDef(tr("Modern Blurred Inventory (E)", "Nowoczesny Ekwipunek (E) z blurem"), () -> cfg.modernInventoryBlur, v -> { cfg.modernInventoryBlur = v; save(); }));
@@ -957,7 +1088,7 @@ public final class MagneticModules {
 				list.add(new ActionDef(tr("Refresh Track List", "Odśwież listę utworów"), CustomMusicManager::rescanPlaylists));
 				list.add(new ActionDef(tr("Open Music Folder", "Otwórz folder z muzyką"), CustomMusicManager::openMusicFolder));
 			}
-			case AUTOTEXT, CLOCK, MEDIA_PLAYER, SYSTEM_WIDGETS, KEYSTROKES, ENTITY_COUNTER,
+			case AUTOTEXT, CLOCK, MEDIA_PLAYER, SYSTEM_WIDGETS, ENTITY_COUNTER,
 				 BIOME_HUD, BLOCK_ABOVE, COMBO_COUNTER, DAY_COUNTER, WEATHER_HUD, PLAYER_SKIN_PREVIEW, TOGGLE_SPRINT -> {
 				// Module uses standard Enable + HUD/Keybind panel + specialized modal widgets (e.g. Autotext macro list)
 			}

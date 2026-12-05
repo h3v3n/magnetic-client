@@ -186,6 +186,7 @@ public final class MagneticTheme {
 			textCol = TEXT_SECONDARY;
 		}
 		Render2D.drawRoundedPanel(graphics, x, y, w, h, 7.0F, fill, border);
+		Render2D.drawCursorRevealGlow(graphics, x, y, w, h, 7.0F, hovered ? 1.0F : 0.45F);
 		float tw = font.getWidth(label, fontSize);
 		float th = font.getLineHeight(fontSize);
 		font.drawString(graphics, label, x + (w - tw) * 0.5F, y + (h - th) * 0.5F - 0.5F, fontSize, textCol);

@@ -293,6 +293,7 @@ public class MagneticOptionsScreen extends Screen {
 	@Override
 	public void extractRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTicks) {
 		float dt = MotionEngine.beginFrame();
+		Render2D.setCursorPos(mouseX, mouseY);
 		float morph = this.openMorphAnim.get();
 		if (this.closing && morph <= 0.02F) {
 			if (this.minecraft != null) {
@@ -797,6 +798,18 @@ public class MagneticOptionsScreen extends Screen {
 				}
 			}));
 
+		rows.add(new ActionRow(
+			MagneticI18n.tr("Replay Setup Wizard", "Uruchom ponownie kreator"),
+			MagneticI18n.tr("Walk through the first-run setup again (accent, Hand Glow, HUD, crosshair)", "Przejdź ponownie przez konfigurację startową (akcent, Hand Glow, HUD, celownik)"),
+			MagneticI18n.tr("Open Wizard", "Otwórz kreator"),
+			accent -> com.example.client.compat.McCompat.setScreen(this.minecraft, new MagneticOnboardingScreen(this))));
+		rows.add(new HeaderRow(MagneticI18n.tr("Performance Diagnostics", "Diagnostyka wydajności")));
+		rows.add(new BoolRow(MagneticI18n.tr("Performance Profiler Overlay", "Nakładka profilera wydajności"),
+			() -> MagneticModules.config().perfProfilerOverlay,
+			val -> { MagneticModules.config().perfProfilerOverlay = val; MagneticModules.save(); }));
+		rows.add(new BoolRow(MagneticI18n.tr("Legacy Render Paths (A/B compare)", "Stare ścieżki renderowania (porównanie A/B)"),
+			() -> MagneticModules.config().perfLegacyRenderPaths,
+			val -> { MagneticModules.config().perfLegacyRenderPaths = val; MagneticModules.save(); }));
 		rows.add(new HeaderRow(MagneticI18n.tr("Window Style & Blur", "Styl okna i rozmycie tła")));
 		rows.add(new BoolRow(MagneticI18n.tr("Modern Translucent Hotbar", "Nowoczesny Hotbar z przezroczystością"),
 			() -> MagneticModules.config().modernHotbarBlur,
@@ -887,6 +900,25 @@ public class MagneticOptionsScreen extends Screen {
 	private void buildSodiumIrisRows(List<SettingRow> rows) {
 		boolean hasSodium = FabricLoader.getInstance().isModLoaded("sodium");
 		boolean hasIris = FabricLoader.getInstance().isModLoaded("iris");
+		boolean hasVulkan = com.example.client.modules.compat.OptimizationCompat.isVulkanModActive();
+
+		rows.add(new HeaderRow(MagneticI18n.tr("Graphics Backend (26.1.2)", "Backend graficzny (26.1.2)")));
+		String runningLabel = hasVulkan ? "Vulkan (VulkanMod)" : "OpenGL (Sodium)";
+		String configured = com.example.client.modules.compat.OptimizationCompat.readConfiguredRendererBackend();
+		String targetBackend = "vulkan".equals(configured) ? "opengl" : "vulkan";
+		String pendingNote = !configured.equals(hasVulkan ? "vulkan" : "opengl")
+			? MagneticI18n.tr(" — Restart client to apply ", " — Zrestartuj klienta, aby zastosować ") + configured.toUpperCase()
+			: "";
+		rows.add(new ActionRow(
+			MagneticI18n.tr("Renderer: ", "Renderer: ") + runningLabel,
+			MagneticI18n.tr("Active: ", "Aktywny: ") + runningLabel + pendingNote,
+			"vulkan".equals(targetBackend)
+				? MagneticI18n.tr("Switch to Vulkan", "Przełącz na Vulkan")
+				: MagneticI18n.tr("Switch to OpenGL", "Przełącz na OpenGL"),
+			accent -> {
+				com.example.client.modules.compat.OptimizationCompat.setConfiguredRendererBackend(targetBackend);
+			}
+		));
 
 		rows.add(new HeaderRow(MagneticI18n.tr("Sodium & Shader Screens", "Ekrany Sodium i Shaderów")));
 		rows.add(new ActionRow(MagneticI18n.tr("Sodium Video Settings", "Ustawienia graficzne Sodium"),

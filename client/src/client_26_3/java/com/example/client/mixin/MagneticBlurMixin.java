@@ -38,7 +38,20 @@ public class MagneticBlurMixin {
 	)
 	private void magnetic$captureHudBlur(CallbackInfo ci) {
 		CustomMusicManager.renderFrameUpdate(this.minecraft);
+		com.example.client.render.MagneticProfiler.onFrame();
 		MagneticBlurRenderer.getInstance().captureWorldForHud(this.minecraft, this.mainRenderTarget, this.resourcePool);
+	}
+
+	/**
+	 * Hand Glow: runs after the level + first-person hand are rendered and before the depth buffer
+	 * is cleared for the GUI, so main depth still holds the exact hand / held-item silhouette.
+	 */
+	@Inject(
+		method = "render",
+		at = @At(value = "INVOKE", target = "Lnet/minecraft/client/renderer/fog/FogRenderer;endFrame()V", shift = At.Shift.AFTER)
+	)
+	private void magnetic$renderHandGlow(CallbackInfo ci) {
+		com.example.client.render.HandGlowRenderer.render(this.minecraft, this.mainRenderTarget);
 	}
 
 	@Inject(method = "processBlurEffect", at = @At("HEAD"), cancellable = true)

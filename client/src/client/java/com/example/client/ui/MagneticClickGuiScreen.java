@@ -102,6 +102,13 @@ public class MagneticClickGuiScreen extends Screen {
 	private ModSubCategory activeSub = ModSubCategory.ALL;
 	private MagneticModules.ModuleId configModule = null;
 	private boolean closing = false;
+	private net.minecraft.client.gui.screens.@org.jspecify.annotations.Nullable Screen returnScreen = null;
+
+	/** Screen to return to when the ClickGUI closes (e.g. the pause menu); {@code null} resumes the game. */
+	public MagneticClickGuiScreen withReturnScreen(net.minecraft.client.gui.screens.@org.jspecify.annotations.Nullable Screen screen) {
+		this.returnScreen = screen;
+		return this;
+	}
 
 	private float panelX, panelY, panelW, panelH;
 	private float viewX, viewY, viewW, viewH;
@@ -119,6 +126,9 @@ public class MagneticClickGuiScreen extends Screen {
 	private final Map<String, SingleLineTextField> configTextFields = new HashMap<>();
 	private final Map<String, Consumer<String>> configTextCommitters = new HashMap<>();
 	private String focusedTextKey = null;
+	private float lastFrameDt = 0.016F;
+	private final Map<MagneticModules.ToggleDef, MotionEngine.ToggleMotion> settingToggleMotions = new java.util.IdentityHashMap<>();
+	private final Map<MagneticModules.SliderDef, Float> sliderVisualNorms = new java.util.IdentityHashMap<>();
 
 	// Crosshair 15x15 pixel editor drag state (0=none, 1=paint, 2=erase)
 	private int crosshairDragMode = 0;
@@ -130,8 +140,15 @@ public class MagneticClickGuiScreen extends Screen {
 	private MagneticModules.ModuleId draggingHudId = null;
 	private float dragOffsetX = 0.0F;
 	private float dragOffsetY = 0.0F;
-	private Float snapGuideX = null;
-	private Float snapGuideY = null;
+	/** Magnetic snap guidelines shown while dragging a HUD widget (screen centre, margins, other widgets' edges). */
+	private record SnapGuide(boolean vertical, float pos, float from, float to, boolean screenLevel) {
+	}
+
+	private static final float SNAP_THRESHOLD = 5.0F;
+	private final List<SnapGuide> snapGuides = new ArrayList<>();
+	private MagneticModules.ModuleId selectedHudId = null;
+	private final MotionEngine.DockPillTrack hudSelectTrack = new MotionEngine.DockPillTrack();
+	private final MotionEngine.TimedValue hudSelectAlpha = new MotionEngine.TimedValue(0.0F);
 
 	private MagneticModules.ModuleId initialConfigModule = null;
 
@@ -233,11 +250,13 @@ public class MagneticClickGuiScreen extends Screen {
 	@Override
 	public void extractRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTicks) {
 		float dt = MotionEngine.beginFrame();
+		this.lastFrameDt = dt;
+		Render2D.setCursorPos(mouseX, mouseY);
 		float morph = this.openAnim.get();
 		if (this.closing && morph <= 0.02F) {
 			if (this.minecraft != null) {
 				MagneticModules.save();
-				com.example.client.compat.McCompat.setScreen(this.minecraft, null);
+				com.example.client.compat.McCompat.setScreen(this.minecraft, this.returnScreen);
 			}
 			return;
 		}
@@ -268,21 +287,19 @@ public class MagneticClickGuiScreen extends Screen {
 
 		float combined = morph * collapseT;
 		boolean compact = this.height < 410 || this.width < 680;
-		float targetW = Math.min(this.width - (compact ? 20.0F : 40.0F), 790.0F);
-		float targetH = Math.min(this.height - (compact ? 20.0F : 40.0F), 490.0F);
-
-		this.panelW = Mth.lerp(combined, 48.0F, targetW);
-		this.panelH = Mth.lerp(combined, 48.0F, targetH);
+		this.panelW = Math.min(this.width - (compact ? 20.0F : 40.0F), 790.0F);
+		this.panelH = Math.min(this.height - (compact ? 20.0F : 40.0F), 490.0F);
 		this.panelX = (this.width - this.panelW) * 0.5F;
 		this.panelY = (this.height - this.panelH) * 0.5F;
-		float morphRadius = Mth.lerp(combined, 20.0F, 14.0F);
 
-		if (combined < 0.55F) {
-			// Single Liquid Glass morph capsule opening smoothly in 180 ms
-			Render2D.drawFrostedGlassPanel(graphics, this.panelX, this.panelY, this.panelW, this.panelH, morphRadius,
-				MagneticTheme.GLASS_TINT, MagneticTheme.GLASS_BORDER_BRIGHT);
-			return;
-		}
+		float panelScale = Mth.lerp(combined, 0.95F, 1.0F);
+		float slideY = (1.0F - combined) * 8.0F;
+		float panelCx = this.width * 0.5F;
+		float panelCy = this.height * 0.5F;
+		graphics.pose().pushMatrix();
+		graphics.pose().translate(panelCx, panelCy + slideY);
+		graphics.pose().scale(panelScale, panelScale);
+		graphics.pose().translate(-panelCx, -panelCy);
 
 		// ── Exact Main-Menu / Singleplayer / Multiplayer Floating Frosted Glass Layout ──
 		float railW = compact ? 124.0F : 138.0F;
@@ -336,6 +353,7 @@ public class MagneticClickGuiScreen extends Screen {
 			if (!act && hov) {
 				Render2D.drawRoundedRect(graphics, this.panelX + 7.0F, by, railW - 14.0F, navH, 7.0F, 0x1EFFFFFF);
 			}
+			Render2D.drawCursorRevealGlow(graphics, this.panelX + 7.0F, by, railW - 14.0F, navH, 7.0F, mouseX, mouseY, hov ? 0.9F : 0.35F);
 			String countStr = String.valueOf(countModules(sub));
 			SmoothFontRenderer f = act ? bold : regular;
 			f.drawString(graphics, sub.label(), this.panelX + 14.0F, by + (navH - 8.5F) * 0.5F, 8.5F,
@@ -453,6 +471,7 @@ public class MagneticClickGuiScreen extends Screen {
 			this.cosmeticsOverlay.render(graphics, mouseX, mouseY, dt, partialTicks, combined,
 				this.viewX, this.viewY, this.viewW, this.viewH, accent);
 		}
+		graphics.pose().popMatrix();
 	}
 
 	private void renderModsHeader(GuiGraphicsExtractor graphics, SmoothFontRenderer regular, SmoothFontRenderer bold,
@@ -551,6 +570,7 @@ public class MagneticClickGuiScreen extends Screen {
 				: (hov ? OBSIDIAN_CARD_HOVER : OBSIDIAN_CARD);
 			int border = on ? MagneticTheme.withAlpha(accent, 165) : (hov ? MagneticTheme.GLASS_BORDER_BRIGHT : OBSIDIAN_BORDER);
 			Render2D.drawRoundedPanel(graphics, cx, cy, cardW, cardH, 8.0F, fill, border);
+			Render2D.drawCursorRevealGlow(graphics, cx, cy, cardW, cardH, 8.0F, mouseX, mouseY, hov ? 1.05F : 0.45F);
 
 			float textMaxW = cardW - 88.0F;
 			bold.drawString(graphics, clip(bold, id.displayName(), 9.2F, textMaxW), cx + 10.0F, cy + 10.0F, 9.2F,
@@ -752,15 +772,19 @@ public class MagneticClickGuiScreen extends Screen {
 		switch (def) {
 			case MagneticModules.ToggleDef td -> {
 				boolean on = td.getter().getAsBoolean();
+				MotionEngine.ToggleMotion stm = this.settingToggleMotions.computeIfAbsent(td, k -> new MotionEngine.ToggleMotion(on));
+				stm.set(on);
 				boolean hov = inView && hit(mouseX, mouseY, x, y, w, 30.0F);
 				Render2D.drawRoundedPanel(graphics, x, y, w, 30.0F, 7.0F, hov ? OBSIDIAN_CARD_HOVER : OBSIDIAN_CARD, OBSIDIAN_BORDER);
+				Render2D.drawCursorRevealGlow(graphics, x, y, w, 30.0F, 7.0F, mouseX, mouseY, hov ? 1.0F : 0.4F);
 				regular.drawString(graphics, clip(regular, td.label(), 8.4F, w - 54.0F), x + 10.0F, y + 10.0F, 8.4F, MagneticTheme.TEXT_PRIMARY);
-				MagneticTheme.drawToggleSwitch(graphics, x + w - 42.0F, y + 6.0F, 34.0F, 18.0F, on ? 1.0F : 0.0F, 1.0F, hov, accent);
+				MagneticTheme.drawToggleSwitch(graphics, x + w - 42.0F, y + 6.0F, 34.0F, 18.0F, stm.progress(), stm.stretchFactor(), hov, accent);
 				addClippedZone(x, y, w, 30.0F, () -> td.setter().accept(!td.getter().getAsBoolean()));
 			}
 			case MagneticModules.SliderDef sd -> {
 				boolean hov = inView && hit(mouseX, mouseY, x, y, w, 42.0F);
 				Render2D.drawRoundedPanel(graphics, x, y, w, 42.0F, 7.0F, hov ? OBSIDIAN_CARD_HOVER : OBSIDIAN_CARD, OBSIDIAN_BORDER);
+				Render2D.drawCursorRevealGlow(graphics, x, y, w, 42.0F, 7.0F, mouseX, mouseY, hov ? 1.0F : 0.4F);
 				double val = sd.getter().getAsDouble();
 				String vStr = sd.step() >= 1.0F && Math.abs(val - Math.round(val)) < 0.05
 					? (Math.round(val) + sd.suffix())
@@ -771,7 +795,10 @@ public class MagneticClickGuiScreen extends Screen {
 				float sx = x + 12.0F;
 				float sw = w - 24.0F;
 				float sy = y + 28.0F;
-				float norm = (float) Mth.clamp((val - sd.min()) / Math.max(0.0001F, sd.max() - sd.min()), 0.0, 1.0);
+				float targetNorm = (float) Mth.clamp((val - sd.min()) / Math.max(0.0001F, sd.max() - sd.min()), 0.0, 1.0);
+				float prevNorm = this.sliderVisualNorms.getOrDefault(sd, targetNorm);
+				float norm = Mth.lerp(1.0F - (float) Math.exp(-22.0F * Math.max(0.001F, this.lastFrameDt)), prevNorm, targetNorm);
+				this.sliderVisualNorms.put(sd, norm);
 				Render2D.drawRoundedRect(graphics, sx, sy, sw, 4.5F, 2.25F, 0x32FFFFFF);
 				Render2D.drawRoundedRect(graphics, sx, sy, Math.max(4.5F, sw * norm), 4.5F, 2.25F, accent);
 				Render2D.drawRoundedRect(graphics, sx + sw * norm - 4.5F, sy - 3.25F, 9.0F, 11.0F, 4.5F, 0xFFFFFFFF);
@@ -785,6 +812,7 @@ public class MagneticClickGuiScreen extends Screen {
 			case MagneticModules.ChoiceDef cd -> {
 				boolean hov = inView && hit(mouseX, mouseY, x, y, w, 30.0F);
 				Render2D.drawRoundedPanel(graphics, x, y, w, 30.0F, 7.0F, hov ? OBSIDIAN_CARD_HOVER : OBSIDIAN_CARD, OBSIDIAN_BORDER);
+				Render2D.drawCursorRevealGlow(graphics, x, y, w, 30.0F, 7.0F, mouseX, mouseY, hov ? 1.0F : 0.4F);
 				regular.drawString(graphics, clip(regular, cd.label(), 8.2F, w * 0.5F), x + 10.0F, y + 10.0F, 8.2F, MagneticTheme.TEXT_PRIMARY);
 				String cur = cd.getter().get();
 				int cIdx = Math.max(0, cd.keys().indexOf(cur));
@@ -946,13 +974,30 @@ public class MagneticClickGuiScreen extends Screen {
 		this.draggingSlider.setter().accept(Mth.clamp((float) snapped, this.draggingSlider.min(), this.draggingSlider.max()));
 	}
 
+	private float[] hudEditorRect(MagneticModules.ModuleId id) {
+		MagneticModules.ModuleState st = MagneticModules.state(id);
+		float[] size = HudWidgetRenderer.getScaledSize(id);
+		float wx = Mth.clamp(st.hudX, 4.0F, Math.max(4.0F, this.width - size[0] - 4.0F));
+		float wy = Mth.clamp(st.hudY, 4.0F, Math.max(4.0F, this.height - size[1] - 4.0F));
+		return new float[]{wx, wy, size[0], size[1]};
+	}
+
 	private void renderHudEditorMode(GuiGraphicsExtractor graphics, SmoothFontRenderer regular, SmoothFontRenderer bold,
 									 float mouseX, float mouseY, int accent) {
-		if (this.snapGuideX != null) {
-			Render2D.drawRoundedRect(graphics, this.snapGuideX, 0, 1.0F, this.height, 0.0F, MagneticTheme.withAlpha(accent, 140));
-		}
-		if (this.snapGuideY != null) {
-			Render2D.drawRoundedRect(graphics, 0, this.snapGuideY, this.width, 1.0F, 0.0F, MagneticTheme.withAlpha(accent, 140));
+		// Keeps dynamic widgets (no potions, combo 0, media paused...) visible for positioning
+		com.example.client.modules.hud.HudGlass.markEditorPreview();
+
+		// Snap guides: soft glow + 1 px accent hairline
+		for (SnapGuide g : this.snapGuides) {
+			int core = MagneticTheme.withAlpha(accent, g.screenLevel() ? 150 : 210);
+			int glow = MagneticTheme.withAlpha(accent, 38);
+			if (g.vertical()) {
+				Render2D.drawRoundedRect(graphics, g.pos() - 1.5F, g.from(), 3.0F, g.to() - g.from(), 1.5F, glow);
+				Render2D.drawRoundedRect(graphics, g.pos() - 0.5F, g.from(), 1.0F, g.to() - g.from(), 0.0F, core);
+			} else {
+				Render2D.drawRoundedRect(graphics, g.from(), g.pos() - 1.5F, g.to() - g.from(), 3.0F, 1.5F, glow);
+				Render2D.drawRoundedRect(graphics, g.from(), g.pos() - 0.5F, g.to() - g.from(), 1.0F, 0.0F, core);
+			}
 		}
 
 		float bw = 148.0F;
@@ -961,23 +1006,136 @@ public class MagneticClickGuiScreen extends Screen {
 		boolean hovBack = hit(mouseX, mouseY, bx, by, bw, 28.0F);
 		MagneticTheme.drawPillButton(graphics, bold, bx, by, bw, 28.0F, MagneticI18n.tr("Back to ClickGUI", "Powrót do ClickGUI"), 9.0F, false, hovBack, true, accent);
 		this.clickZones.add(new ClickZone(bx, by, bw, 28.0F, () -> selectTab(Tab.MODS)));
+		String hint = MagneticI18n.tr("Drag to move  •  Shift: free move (no snapping)", "Przeciągnij, aby przesunąć  •  Shift: bez przyciągania");
+		float hintW = regular.getWidth(hint, 7.0F);
+		regular.drawString(graphics, hint, (this.width - hintW) * 0.5F, by + 33.0F, 7.0F, 0x99A1A1AA);
 
+		float[] selRect = null;
 		for (MagneticModules.ModuleId id : MagneticModules.ModuleId.values()) {
 			if (!id.hasHudWidget || !MagneticModules.isEnabled(id)) {
 				continue;
 			}
-			MagneticModules.ModuleState st = MagneticModules.state(id);
-			float[] size = HudWidgetRenderer.getScaledSize(id);
-			float wx = Mth.clamp(st.hudX, 4.0F, Math.max(4.0F, this.width - size[0] - 4.0F));
-			float wy = Mth.clamp(st.hudY, 4.0F, Math.max(4.0F, this.height - size[1] - 4.0F));
+			float[] r = hudEditorRect(id);
+			float wx = r[0], wy = r[1], ww = r[2], wh = r[3];
 			boolean drag = this.draggingHudId == id;
-			boolean hov = hit(mouseX, mouseY, wx, wy, size[0], size[1]);
-
-			Render2D.drawRoundedPanel(graphics, wx, wy, size[0], size[1], 8.0F,
-				drag ? MagneticTheme.withAlpha(accent, 52) : (hov ? 0xAA161820 : 0x860D0E14),
-				drag ? MagneticTheme.withAlpha(accent, 220) : MagneticTheme.GLASS_BORDER_BRIGHT);
-			bold.drawString(graphics, clip(bold, id.displayName(), 8.0F, size[0] - 12.0F), wx + 6.0F, wy + (size[1] - 8.5F) * 0.5F, 8.0F, MagneticTheme.TEXT_PRIMARY);
+			boolean sel = this.selectedHudId == id;
+			boolean hov = hit(mouseX, mouseY, wx, wy, ww, wh);
+			if (sel || drag) {
+				selRect = r;
+			}
+			// Light placeholder: the real Liquid Glass widget is rendered underneath by the HUD
+			int fill = drag ? MagneticTheme.withAlpha(accent, 30) : (hov ? 0x16FFFFFF : 0x0AFFFFFF);
+			int border = (sel || drag) ? 0x00FFFFFF : (hov ? 0x66FFFFFF : 0x30FFFFFF);
+			Render2D.drawRoundedPanel(graphics, wx - 1.0F, wy - 1.0F, ww + 2.0F, wh + 2.0F, 9.0F, fill, border);
+			if (hov || sel || drag) {
+				String name = clip(bold, id.displayName(), 7.0F, Math.max(40.0F, ww + 40.0F));
+				float nw = bold.getWidth(name, 7.0F) + 12.0F;
+				float ny = wy - 15.0F >= 2.0F ? wy - 15.0F : wy + wh + 3.0F;
+				Render2D.drawRoundedPanel(graphics, wx, ny, nw, 12.0F, 6.0F,
+					(sel || drag) ? MagneticTheme.withAlpha(accent, 220) : 0xD00D0E14, (sel || drag) ? 0x00FFFFFF : 0x24FFFFFF);
+				bold.drawString(graphics, name, wx + 6.0F, ny + 2.5F, 7.0F,
+					(sel || drag) ? MagneticTheme.contrastTextOn(accent) : MagneticTheme.TEXT_PRIMARY);
+			}
 		}
+
+		// Animated selection highlight (accent ring + soft outer glow) gliding between widgets
+		if (selRect != null) {
+			this.hudSelectTrack.setTarget(selRect[0], selRect[1], selRect[2], selRect[3]);
+			this.hudSelectAlpha.setTarget(1.0F);
+		} else {
+			this.hudSelectAlpha.setTarget(0.0F);
+		}
+		float sa = this.hudSelectAlpha.get();
+		if (sa > 0.01F && this.hudSelectTrack.isReady()) {
+			float sx = this.hudSelectTrack.x(), sy = this.hudSelectTrack.y(), sw2 = this.hudSelectTrack.w(), sh2 = this.hudSelectTrack.h();
+			Render2D.drawRoundedPanel(graphics, sx - 4.0F, sy - 4.0F, sw2 + 8.0F, sh2 + 8.0F, 13.0F,
+				0x00000000, MagneticTheme.withAlpha(accent, Math.round(46.0F * sa)));
+			Render2D.drawRoundedOutline(graphics, sx - 1.5F, sy - 1.5F, sw2 + 3.0F, sh2 + 3.0F, 10.5F, 1.25F,
+				MagneticTheme.withAlpha(accent, Math.round(230.0F * sa)));
+		}
+	}
+
+	/** Applies magnetic snapping to a proposed widget position; fills {@link #snapGuides}. */
+	private float[] applyHudSnapping(MagneticModules.ModuleId dragged, float nx, float ny, float w, float h) {
+		this.snapGuides.clear();
+		if (this.minecraft != null && this.minecraft.hasShiftDown()) {
+			return new float[]{nx, ny};
+		}
+		List<float[]> others = new ArrayList<>();
+		for (MagneticModules.ModuleId id : MagneticModules.ModuleId.values()) {
+			if (id == dragged || !id.hasHudWidget || !MagneticModules.isEnabled(id)) continue;
+			others.add(hudEditorRect(id));
+		}
+		float[] offs = {0.0F, w * 0.5F, w};
+		float[] offsY = {0.0F, h * 0.5F, h};
+
+		// ── X axis ──
+		float bestDx = Float.MAX_VALUE;
+		float snapX = nx;
+		float[] screenX = {4.0F, this.width * 0.5F, this.width - 4.0F};
+		for (float off : offs) {
+			for (float t : screenX) {
+				float d = Math.abs(nx + off - t);
+				if (d < SNAP_THRESHOLD && d < bestDx) { bestDx = d; snapX = t - off; }
+			}
+			for (float[] o : others) {
+				for (float t : new float[]{o[0], o[0] + o[2] * 0.5F, o[0] + o[2]}) {
+					float d = Math.abs(nx + off - t);
+					if (d < SNAP_THRESHOLD && d < bestDx) { bestDx = d; snapX = t - off; }
+				}
+			}
+		}
+		// ── Y axis ──
+		float bestDy = Float.MAX_VALUE;
+		float snapY = ny;
+		float[] screenY = {4.0F, this.height * 0.5F, this.height - 4.0F};
+		for (float off : offsY) {
+			for (float t : screenY) {
+				float d = Math.abs(ny + off - t);
+				if (d < SNAP_THRESHOLD && d < bestDy) { bestDy = d; snapY = t - off; }
+			}
+			for (float[] o : others) {
+				for (float t : new float[]{o[1], o[1] + o[3] * 0.5F, o[1] + o[3]}) {
+					float d = Math.abs(ny + off - t);
+					if (d < SNAP_THRESHOLD && d < bestDy) { bestDy = d; snapY = t - off; }
+				}
+			}
+		}
+		nx = snapX;
+		ny = snapY;
+
+		// ── Guides for every line the widget is now aligned with ──
+		for (float off : offs) {
+			float lx = nx + off;
+			if (Math.abs(lx - this.width * 0.5F) < 0.5F) {
+				this.snapGuides.add(new SnapGuide(true, this.width * 0.5F, 0.0F, this.height, true));
+			}
+			for (float[] o : others) {
+				for (float t : new float[]{o[0], o[0] + o[2] * 0.5F, o[0] + o[2]}) {
+					if (Math.abs(lx - t) < 0.5F) {
+						float from = Math.min(ny, o[1]) - 6.0F;
+						float to = Math.max(ny + h, o[1] + o[3]) + 6.0F;
+						this.snapGuides.add(new SnapGuide(true, t, from, to, false));
+					}
+				}
+			}
+		}
+		for (float off : offsY) {
+			float ly = ny + off;
+			if (Math.abs(ly - this.height * 0.5F) < 0.5F) {
+				this.snapGuides.add(new SnapGuide(false, this.height * 0.5F, 0.0F, this.width, true));
+			}
+			for (float[] o : others) {
+				for (float t : new float[]{o[1], o[1] + o[3] * 0.5F, o[1] + o[3]}) {
+					if (Math.abs(ly - t) < 0.5F) {
+						float from = Math.min(nx, o[0]) - 6.0F;
+						float to = Math.max(nx + w, o[0] + o[2]) + 6.0F;
+						this.snapGuides.add(new SnapGuide(false, t, from, to, false));
+					}
+				}
+			}
+		}
+		return new float[]{nx, ny};
 	}
 
 	private void selectTab(Tab t) {
@@ -1023,11 +1181,13 @@ public class MagneticClickGuiScreen extends Screen {
 				float wy = Mth.clamp(st.hudY, 4.0F, Math.max(4.0F, this.height - size[1] - 4.0F));
 				if (hit(mx, my, wx, wy, size[0], size[1])) {
 					this.draggingHudId = id;
+					this.selectedHudId = id;
 					this.dragOffsetX = mx - wx;
 					this.dragOffsetY = my - wy;
 					return true;
 				}
 			}
+			this.selectedHudId = null;
 			return true;
 		}
 
@@ -1107,8 +1267,7 @@ public class MagneticClickGuiScreen extends Screen {
 		}
 		if (this.draggingHudId != null) {
 			this.draggingHudId = null;
-			this.snapGuideX = null;
-			this.snapGuideY = null;
+			this.snapGuides.clear();
 			MagneticModules.save();
 			return true;
 		}
@@ -1135,22 +1294,13 @@ public class MagneticClickGuiScreen extends Screen {
 			float[] size = HudWidgetRenderer.getScaledSize(this.draggingHudId);
 			float nx = Mth.clamp((float) event.x() - this.dragOffsetX, 4.0F, Math.max(4.0F, this.width - size[0] - 4.0F));
 			float ny = Mth.clamp((float) event.y() - this.dragOffsetY, 4.0F, Math.max(4.0F, this.height - size[1] - 4.0F));
-			this.snapGuideX = null;
-			this.snapGuideY = null;
 			if (MagneticModules.config().snapHudToGrid) {
 				nx = Math.round(nx / 8.0F) * 8.0F;
 				ny = Math.round(ny / 8.0F) * 8.0F;
-				float midX = this.width * 0.5F - size[0] * 0.5F;
-				float midY = this.height * 0.5F - size[1] * 0.5F;
-				if (Math.abs(nx - midX) < 7.0F) {
-					nx = midX;
-					this.snapGuideX = this.width * 0.5F;
-				}
-				if (Math.abs(ny - midY) < 7.0F) {
-					ny = midY;
-					this.snapGuideY = this.height * 0.5F;
-				}
 			}
+			float[] snapped = applyHudSnapping(this.draggingHudId, nx, ny, size[0], size[1]);
+			nx = Mth.clamp(snapped[0], 4.0F, Math.max(4.0F, this.width - size[0] - 4.0F));
+			ny = Mth.clamp(snapped[1], 4.0F, Math.max(4.0F, this.height - size[1] - 4.0F));
 			MagneticModules.setHudPos(this.draggingHudId, nx, ny);
 			return true;
 		}

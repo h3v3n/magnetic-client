@@ -68,6 +68,7 @@ public final class CrosshairRenderer {
 		int size = MagneticModules.CROSSHAIR_GRID_SIZE;
 		int mid = size / 2;
 
+		Render2D.QuadBatch batch = new Render2D.QuadBatch(64);
 		if (cfg.crosshairOutline) {
 			for (int gy = 0; gy < size; gy++) {
 				for (int gx = 0; gx < size; gx++) {
@@ -78,7 +79,7 @@ public final class CrosshairRenderer {
 					float oy = dy == 0 ? 0.0F : Math.signum(dy) * spread;
 					float x0 = cx + (dx - 0.5F) * px + ox;
 					float y0 = cy + (dy - 0.5F) * px + oy;
-					Render2D.drawRoundedRect(graphics, x0 - 0.75F, y0 - 0.75F, px + 1.5F, px + 1.5F, 0.0F, outlineCol);
+					batch.rect(x0 - 0.75F, y0 - 0.75F, x0 + px + 0.75F, y0 + px + 0.75F, outlineCol);
 				}
 			}
 		}
@@ -92,9 +93,10 @@ public final class CrosshairRenderer {
 				float oy = dy == 0 ? 0.0F : Math.signum(dy) * spread;
 				float x0 = cx + (dx - 0.5F) * px + ox;
 				float y0 = cy + (dy - 0.5F) * px + oy;
-				Render2D.drawRoundedRect(graphics, x0, y0, px, px, 0.0F, color);
+				batch.rect(x0, y0, x0 + px, y0 + px, color);
 			}
 		}
+		batch.submit(graphics);
 		return true;
 	}
 }

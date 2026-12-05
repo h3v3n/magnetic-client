@@ -131,6 +131,7 @@ class AppState {
   newInstLoader = "fabric";
   editInstMc = "26.1.2";
   editInstLoader = "fabric";
+  editInstRenderer: "opengl" | "vulkan" = "opengl";
 }
 
 const state = new AppState();
@@ -144,6 +145,14 @@ function escapeHtml(str: string): string {
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;");
+}
+
+/** Accepts #RGB, #RRGGBB and #AARRGGBB (client ARGB) and returns #rrggbb. */
+function normalizeAccentHex(hex: string | null | undefined): string {
+  let clean = (hex || "").trim().replace("#", "");
+  if (clean.length === 3) clean = clean.split("").map((c) => c + c).join("");
+  if (clean.length === 8) clean = clean.slice(2);
+  return /^[0-9a-fA-F]{6}$/.test(clean) ? `#${clean.toLowerCase()}` : "#f4f4f5";
 }
 
 function hexToRgba(hex: string, alpha: number): string {
@@ -240,9 +249,12 @@ function renderCustomDropdown(
 function applyThemeToCss(theme: BridgeUiTheme): void {
   state.uiTheme = theme;
   const root = document.documentElement;
-  root.style.setProperty("--accent", theme.accent_color || "#f4f4f5");
-  root.style.setProperty("--accent-contrast", computeContrastColor(theme.accent_color || "#f4f4f5"));
-  root.style.setProperty("--accent-soft", hexToRgba(theme.accent_color || "#f4f4f5", 0.14));
+  const accent = normalizeAccentHex(theme.accent_color);
+  lastAppliedAccent = accent;
+  root.style.setProperty("--accent", accent);
+  root.style.setProperty("--accent-contrast", computeContrastColor(accent));
+  root.style.setProperty("--accent-soft", hexToRgba(accent, 0.14));
+  root.style.setProperty("--accent-glow", hexToRgba(accent, 0.38));
   root.style.setProperty("--blur-px", `${theme.blur_strength || 18}px`);
   root.style.setProperty(
     "--glass-bg",
@@ -344,14 +356,46 @@ function renderNotifications(): void {
 }
 
 // ==================== NAVIGATION & SKIN STAGE ====================
+const VIEW_ORDER: ViewId[] = ["home", "versions", "mods", "cosmetics", "settings"];
+let lastAppliedAccent = "#f4f4f5";
+let viewLeaveTimer = 0;
+
+/** Moves the sliding accent pill under the active top tab. */
+function updateNavIndicator(animate = true): void {
+  const indicator = document.querySelector<HTMLElement>(".top-nav-indicator");
+  const active = document.querySelector<HTMLElement>(".top-tab.is-active");
+  if (!indicator || !active) return;
+  indicator.classList.toggle("no-anim", !animate);
+  indicator.style.width = `${active.offsetWidth}px`;
+  indicator.style.height = `${active.offsetHeight}px`;
+  indicator.style.transform = `translate3d(${active.offsetLeft}px, ${active.offsetTop}px, 0)`;
+  indicator.classList.add("is-ready");
+  if (!animate) {
+    void indicator.offsetWidth; // flush so the next move animates again
+    indicator.classList.remove("no-anim");
+  }
+}
+
 function switchView(view: ViewId): void {
+  const prev = state.activeView;
   state.activeView = view;
+  const dir = VIEW_ORDER.indexOf(view) >= VIEW_ORDER.indexOf(prev) ? 1 : -1;
+  document.documentElement.style.setProperty("--view-dir", String(dir));
+  const indicatorReady = document.querySelector(".top-nav-indicator.is-ready") !== null;
   document.querySelectorAll(".top-tab").forEach((t) => {
     t.classList.toggle("is-active", (t as HTMLElement).dataset.view === view);
   });
+  updateNavIndicator(indicatorReady);
+  window.clearTimeout(viewLeaveTimer);
   document.querySelectorAll(".view").forEach((v) => {
-    v.classList.toggle("is-active", (v as HTMLElement).dataset.view === view);
+    const isTarget = (v as HTMLElement).dataset.view === view;
+    const wasActive = v.classList.contains("is-active");
+    v.classList.toggle("is-leaving", wasActive && !isTarget);
+    v.classList.toggle("is-active", isTarget);
   });
+  viewLeaveTimer = window.setTimeout(() => {
+    document.querySelectorAll(".view.is-leaving").forEach((v) => v.classList.remove("is-leaving"));
+  }, 450);
 
   // Bottom launch bar is present on Home & Ustawienia
   const showLaunchBar = view === "home" || view === "settings";
@@ -466,7 +510,7 @@ function renderVersionsView(): void {
       <div class="instance-card ${p.id === state.selectedVersionProfileId ? "is-selected" : ""}" data-pid="${escapeHtml(p.id)}">
         <div>
           <div class="instance-title">${escapeHtml(p.name)}</div>
-          <div class="instance-sub">MC ${escapeHtml(p.mc_version)} • ${escapeHtml(p.loader.toUpperCase())}</div>
+          <div class="instance-sub">MC ${escapeHtml(p.mc_version)} • ${escapeHtml(p.loader.toUpperCase())}${p.mc_version === "26.1.2" && p.loader === "fabric" ? ` • ${p.renderer_backend === "vulkan" ? "Vulkan" : "OpenGL"}` : ""}</div>
         </div>
         <span class="meta-pill">${p.is_default ? "Magnetic" : tr("Custom", "Własny")}</span>
       </div>
@@ -1062,9 +1106,8 @@ function applyLauncherLanguage(lang?: string | null): void {
   const normalized = setUiLanguage(lang);
   state.config.ui_language = normalized;
   applyStaticDomTranslations();
-  if (state.skinWalking) {
-    el<HTMLElement>("skin-anim-toggle").textContent = tr("⏸ Pause", "⏸ Pauza");
-  }
+  setLaunchStatus(lastLaunchStatus);
+  requestAnimationFrame(() => updateNavIndicator(false));
   renderProfilesEverywhere();
   renderAccountsEverywhere();
   renderCosmeticsView();
@@ -1074,18 +1117,121 @@ function applyLauncherLanguage(lang?: string | null): void {
   populateSettingsInputs();
 }
 
+// ==================== LAUNCH STATUS (dock center pill) ====================
+type LaunchUiState = "ready" | "busy" | "running" | "error" | "idle";
+type LaunchStatusKey =
+  | { kind: "ready" }
+  | { kind: "launching" }
+  | { kind: "stage"; stage: string; percent: number }
+  | { kind: "running" }
+  | { kind: "exited"; code: number | null }
+  | { kind: "error"; detail: string };
+
+let lastLaunchStatus: LaunchStatusKey = { kind: "ready" };
+
+function downloadStageLabel(stage: string): string | null {
+  switch (stage) {
+    case "java":
+      return tr("Downloading Java 25", "Pobieranie Javy 25");
+    case "manifest":
+      return tr("Fetching game manifest", "Pobieranie manifestu gry");
+    case "client":
+      return tr("Verifying game files", "Weryfikacja plików gry");
+    case "fabric":
+      return tr("Preparing Fabric loader", "Przygotowywanie Fabric Loadera");
+    case "libraries":
+      return tr("Downloading libraries", "Pobieranie bibliotek");
+    case "assets":
+      return tr("Downloading assets", "Pobieranie zasobów");
+    case "natives":
+      return tr("Checking native libraries", "Sprawdzanie bibliotek natywnych");
+    case "launching":
+      return tr("Launching client...", "Uruchamianie klienta...");
+    case "ready":
+      return tr("Game files ready", "Pliki gry gotowe");
+    case "optimization":
+      return tr("Syncing optimization pack", "Synchronizacja paczki optymalizacji");
+    case "modrinth":
+      return tr("Installing mods", "Instalowanie modów");
+    default:
+      return null;
+  }
+}
+
+/** Renders a clean, user-facing status instead of raw backend strings (e.g. "Game exited (code Some(0))"). */
+function setLaunchStatus(status: LaunchStatusKey, rawMessage?: string): void {
+  lastLaunchStatus = status;
+  const pill = el<HTMLElement>("launch-status-pill");
+  const text = el<HTMLElement>("launch-status-text");
+  const pct = el<HTMLElement>("launch-percent-text");
+  const bar = el<HTMLElement>("launch-progress-bar");
+  if (!pill || !text || !pct || !bar) return;
+
+  let label: string;
+  let ui: LaunchUiState;
+  let percent: number | null = null;
+  switch (status.kind) {
+    case "ready":
+      label = tr("Ready to launch", "Gotowy do uruchomienia");
+      ui = "ready";
+      percent = 0;
+      break;
+    case "launching":
+      label = tr("Launching client...", "Uruchamianie klienta...");
+      ui = "busy";
+      break;
+    case "stage":
+      label = downloadStageLabel(status.stage) ?? (rawMessage || tr("Preparing...", "Przygotowywanie..."));
+      ui = "busy";
+      percent = status.percent;
+      break;
+    case "running":
+      label = tr("Client running", "Klient działa");
+      ui = "running";
+      percent = 100;
+      break;
+    case "exited":
+      if (status.code === 0) {
+        label = tr("Last session ended cleanly", "Ostatnia sesja zakończona poprawnie");
+        ui = "ready";
+      } else if (status.code === null) {
+        label = tr("Client closed", "Klient zamknięty");
+        ui = "ready";
+      } else {
+        label = tr(`Client crashed (exit code ${status.code})`, `Klient uległ awarii (kod ${status.code})`);
+        ui = "error";
+      }
+      percent = 0;
+      break;
+    case "error":
+      label = tr("Launch failed — see notifications", "Błąd uruchamiania — szczegóły w powiadomieniach");
+      ui = "error";
+      percent = 0;
+      break;
+  }
+
+  pill.dataset.state = ui;
+  text.textContent = label;
+  // Raw backend text only as a tooltip for errors (never "Game exited (code Some(0))")
+  text.title = ui === "error" ? (status.kind === "error" ? status.detail : rawMessage || "") : "";
+  if (percent !== null) {
+    bar.style.width = `${Math.max(0, Math.min(100, percent))}%`;
+  }
+  pct.textContent = ui === "busy" && percent !== null && percent > 0 && percent < 100 ? `${Math.round(percent)}%` : "";
+}
+
 // ==================== LAUNCH GAME ====================
 async function launchProfile(profileId?: string): Promise<void> {
   if (state.isLaunching) return;
   state.isLaunching = true;
   el<HTMLButtonElement>("btn-play").disabled = true;
-  el<HTMLElement>("launch-status-text").textContent = tr("Launching game...", "Uruchamianie gry...");
+  setLaunchStatus({ kind: "launching" });
   try {
     await invoke<string>("launch_game", { profileId: profileId || state.config.active_profile_id });
     state.profiles = await invoke<Profile[]>("get_profiles");
     renderProfilesEverywhere();
   } catch (err) {
-    el<HTMLElement>("launch-status-text").textContent = `${tr("Error", "Błąd")}: ${String(err)}`;
+    setLaunchStatus({ kind: "error", detail: String(err) });
     pushNotification(tr("Launch error", "Błąd uruchamiania"), String(err), 100, "error");
     state.isLaunching = false;
     el<HTMLButtonElement>("btn-play").disabled = false;
@@ -1121,15 +1267,36 @@ function openInstanceSettingsModal(prof: Profile): void {
   el<HTMLInputElement>("edit-inst-name").value = prof.name;
   state.editInstMc = prof.mc_version;
   state.editInstLoader = prof.loader;
-  const mcOpts = MC_VERSIONS.map((v) => ({ value: v, label: `Minecraft ${v}` }));
-  renderCustomDropdown("edit-inst-mc-dropdown", mcOpts, state.editInstMc, (v) => {
-    state.editInstMc = v;
-    openInstanceSettingsModal(prof);
-  });
-  renderCustomDropdown("edit-inst-loader-dropdown", LOADERS, state.editInstLoader, (v) => {
-    state.editInstLoader = v;
-    openInstanceSettingsModal(prof);
-  });
+  state.editInstRenderer = prof.renderer_backend === "vulkan" ? "vulkan" : "opengl";
+  const renderModalDropdowns = (): void => {
+    const mcOpts = MC_VERSIONS.map((v) => ({ value: v, label: `Minecraft ${v}` }));
+    renderCustomDropdown("edit-inst-mc-dropdown", mcOpts, state.editInstMc, (v) => {
+      state.editInstMc = v;
+      renderModalDropdowns();
+    });
+    renderCustomDropdown("edit-inst-loader-dropdown", LOADERS, state.editInstLoader, (v) => {
+      state.editInstLoader = v;
+      renderModalDropdowns();
+    });
+    const rendererWrap = el<HTMLElement>("edit-inst-renderer-wrap");
+    const showRenderer = state.editInstMc === "26.1.2" && state.editInstLoader === "fabric";
+    rendererWrap.classList.toggle("is-hidden", !showRenderer);
+    if (showRenderer) {
+      renderCustomDropdown(
+        "edit-inst-renderer-dropdown",
+        [
+          { value: "opengl", label: "OpenGL (Sodium)" },
+          { value: "vulkan", label: "Vulkan (VulkanMod)" },
+        ],
+        state.editInstRenderer,
+        (v) => {
+          state.editInstRenderer = v === "vulkan" ? "vulkan" : "opengl";
+          renderModalDropdowns();
+        }
+      );
+    }
+  };
+  renderModalDropdowns();
   el<HTMLElement>("modal-instance-settings").classList.remove("is-hidden");
 }
 
@@ -1170,13 +1337,22 @@ async function bootstrap(): Promise<void> {
   el<HTMLElement>("skin-anim-toggle").addEventListener("click", () => {
     const walking = skinStage.toggleWalking();
     state.skinWalking = walking;
-    el<HTMLElement>("skin-anim-toggle").textContent = walking ? tr("⏸ Pause", "⏸ Pauza") : tr("▶ Walk", "▶ Ruch");
+    el<HTMLElement>("skin-anim-toggle").classList.toggle("is-on", walking);
   });
   el<HTMLElement>("skin-reset-cam").addEventListener("click", () => skinStage.resetCamera());
 
   // Home controls & bottom bar
   el<HTMLElement>("btn-show-all-versions").addEventListener("click", () => switchView("versions"));
   el<HTMLElement>("btn-play").addEventListener("click", () => void launchProfile());
+  // Cursor-reveal glow on the dock PLAY button
+  const playBtn = el<HTMLElement>("btn-play");
+  playBtn.addEventListener("pointermove", (e) => {
+    const r = playBtn.getBoundingClientRect();
+    playBtn.style.setProperty("--mx", `${e.clientX - r.left}px`);
+    playBtn.style.setProperty("--my", `${e.clientY - r.top}px`);
+  }, { passive: true });
+  window.addEventListener("resize", () => updateNavIndicator(false));
+  void document.fonts?.ready.then(() => updateNavIndicator(false));
   el<HTMLElement>("btn-toggle-console").addEventListener("click", () => {
     el<HTMLElement>("console-drawer").classList.toggle("is-collapsed");
   });
@@ -1252,6 +1428,7 @@ async function bootstrap(): Promise<void> {
       name: name || null,
       mcVersion: state.editInstMc,
       loader: state.editInstLoader,
+      rendererBackend: state.editInstRenderer,
     });
     state.profiles = await invoke<Profile[]>("get_profiles");
     el<HTMLElement>("modal-instance-settings").classList.add("is-hidden");
@@ -1578,9 +1755,10 @@ async function bootstrap(): Promise<void> {
 
   await listen<DownloadProgress>("download-progress", (ev) => {
     const p = ev.payload;
-    el<HTMLElement>("launch-status-text").textContent = p.message;
-    el<HTMLElement>("launch-percent-text").textContent = `${Math.round(p.percent)}%`;
-    el<HTMLElement>("launch-progress-bar").style.width = `${Math.min(100, p.percent)}%`;
+    // Background tasks (optimization pack / mod installs) only drive the dock while nothing is running
+    if (lastLaunchStatus.kind !== "running") {
+      setLaunchStatus({ kind: "stage", stage: p.stage, percent: p.percent }, p.message);
+    }
     pushNotification(`${tr("Downloading", "Pobieranie")}: ${p.stage}`, p.message, p.percent, p.percent >= 100 ? "done" : "active", `dl-${p.stage}`);
   });
 
@@ -1592,13 +1770,15 @@ async function bootstrap(): Promise<void> {
 
   await listen<GameStatusEvent>("game-status", (ev) => {
     const s = ev.payload;
-    el<HTMLElement>("launch-status-text").textContent = s.message;
+    if (s.status === "preparing") setLaunchStatus({ kind: "launching" }, s.message);
+    else if (s.status === "running") setLaunchStatus({ kind: "running" }, s.message);
+    else if (s.status === "exited") setLaunchStatus({ kind: "exited", code: s.exit_code ?? null }, s.message);
+    else if (s.status === "error") {
+      setLaunchStatus({ kind: "error", detail: s.message }, s.message);
+      pushNotification(tr("Launch error", "Błąd uruchamiania"), s.message, 100, "error");
+    }
     if (s.status === "preparing" || s.status === "running") {
       panoramaBg.setGameRunning(true);
-    }
-    if (s.status === "running") {
-      el<HTMLElement>("launch-percent-text").textContent = "100%";
-      el<HTMLElement>("launch-progress-bar").style.width = "100%";
     }
     if (s.status === "exited" || s.status === "error") {
       panoramaBg.setGameRunning(false);
@@ -1633,10 +1813,29 @@ async function bootstrap(): Promise<void> {
   skinStage.setCosmeticaCatalog(cosmeticaCatalog);
   state.social = social;
   if (bridge?.ui_theme) applyThemeToCss(bridge.ui_theme);
+  startAccentFallbackPoll();
 
   applyLauncherLanguage(state.config.ui_language || "en_US");
   skinStage.applyCosmetics(state.cosmetics);
   switchView("home");
+}
+
+/**
+ * Live accent sync safety net: the Rust watcher emits bridge://state-changed on bridge.json writes,
+ * but some editors/filesystems (atomic renames, network homes) can miss inotify events.
+ * Re-check the accent every few seconds while the window is visible.
+ */
+function startAccentFallbackPoll(): void {
+  window.setInterval(() => {
+    if (document.hidden) return;
+    void invoke<BridgeState>("get_bridge_state")
+      .then((b) => {
+        if (b?.ui_theme && normalizeAccentHex(b.ui_theme.accent_color) !== lastAppliedAccent) {
+          applyThemeToCss(b.ui_theme);
+        }
+      })
+      .catch(() => {});
+  }, 3000);
 }
 
 window.addEventListener("DOMContentLoaded", () => {

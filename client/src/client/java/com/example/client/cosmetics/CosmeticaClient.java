@@ -515,7 +515,7 @@ public final class CosmeticaClient {
 					int frameH = sheetH / frameCount;
 					List<Identifier> ids = new ArrayList<>(frameCount);
 					if (frameCount <= 1 || frameH <= 0) {
-						Identifier texId = Identifier.fromNamespaceAndPath("modid", "textures/cosmetica/" + safeId + ".png");
+						Identifier texId = Identifier.fromNamespaceAndPath("magnetic-client", "textures/cosmetica/" + safeId + ".png");
 						mc.getTextureManager().register(texId, new DynamicTexture(() -> "cosmetica_" + safeId, sheet));
 						ids.add(texId);
 					} else {
@@ -527,7 +527,7 @@ public final class CosmeticaClient {
 								}
 							}
 							final int frameIdx = f;
-							Identifier texId = Identifier.fromNamespaceAndPath("modid", "textures/cosmetica/" + safeId + "_f" + frameIdx + ".png");
+							Identifier texId = Identifier.fromNamespaceAndPath("magnetic-client", "textures/cosmetica/" + safeId + "_f" + frameIdx + ".png");
 							mc.getTextureManager().register(texId, new DynamicTexture(() -> "cosmetica_" + safeId + "_" + frameIdx, sub));
 							ids.add(texId);
 						}

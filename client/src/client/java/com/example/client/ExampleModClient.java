@@ -39,6 +39,8 @@ public class ExampleModClient implements ClientModInitializer {
 		MagneticKeybinds.register();
 		CustomImageManager.ensureFolderAndSample();
 		WorldVisualRenderer.register();
+		com.example.client.modules.visual.SpiritWispsRenderer.register();
+		com.example.client.modules.visual.DeathCloneManager.register();
 		PanoramaManager.ensureDefaultFolders();
 		CustomMusicManager.ensureInitialized();
 		SystemTelemetry.ensureStarted();
@@ -61,10 +63,14 @@ public class ExampleModClient implements ClientModInitializer {
 				return;
 			}
 
+			com.example.client.ui.MagneticPauseScreen.trackSession(mc);
 			DynamicLightsManager.tick(mc);
 			WaypointManager.tick(mc);
 			FreelookController.tick(mc);
 			AutotextController.tick(mc);
+			if ((mc.player.tickCount % 20) == 0) {
+				com.example.client.system.CustomMusicManager.tickZoneUpdate(mc);
+			}
 
 			if (McCompat.screen(mc) != null) {
 				wasF8Down = false;

@@ -1,8 +1,17 @@
 package com.example.client.modules.compat;
 
+import com.google.gson.Gson;
+import com.google.gson.GsonBuilder;
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import net.fabricmc.loader.api.FabricLoader;
 
 import java.lang.reflect.Method;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -34,9 +43,12 @@ public final class OptimizationCompat {
 		new KnownMod("dynamic_fps", "Dynamic FPS", "Reduces GPU/CPU load when unfocused", "Redukcja użycia GPU/CPU w tle"),
 		new KnownMod("notenoughcrashes", "NotEnoughCrashes", "Protection against fatal game crashes", "Ochrona przed krytycznymi crashami"),
 		new KnownMod("noxesium", "Noxesium", "Server event protocol compatibility", "Kompatybilność z serwerowymi protokołami eventów"),
-		new KnownMod("iris", "Iris Shaders", "PBR shaderpack support", "Obsługa shaderów PBR")
+		new KnownMod("iris", "Iris Shaders", "PBR shaderpack support", "Obsługa shaderów PBR"),
+		new KnownMod("vulkanmod", "VulkanMod", "Vulkan rendering backend (26.1.2)", "Backend renderowania Vulkan (26.1.2)")
 	);
 
+	private static final boolean IRIS_MOD_LOADED = FabricLoader.getInstance().isModLoaded("iris");
+	private static final boolean VULKAN_MOD_LOADED = FabricLoader.getInstance().isModLoaded("vulkanmod");
 	private static boolean irisChecked = false;
 	private static Object irisApiInstance = null;
 	private static Method irisInUseMethod = null;
@@ -68,12 +80,82 @@ public final class OptimizationCompat {
 		return out;
 	}
 
+	public static boolean isVulkanModActive() {
+		return VULKAN_MOD_LOADED;
+	}
+
+	public static String readConfiguredRendererBackend() {
+		String fallback = VULKAN_MOD_LOADED ? "vulkan" : "opengl";
+		String profileId = System.getProperty("magnetic.profile", "").trim();
+		if (profileId.isEmpty()) {
+			return fallback;
+		}
+		try {
+			Path profilesPath = Path.of(System.getProperty("user.home"), ".magnetic-client", "profiles.json");
+			if (!Files.isRegularFile(profilesPath)) {
+				return fallback;
+			}
+			JsonElement root = JsonParser.parseString(Files.readString(profilesPath, StandardCharsets.UTF_8));
+			if (!root.isJsonArray()) {
+				return fallback;
+			}
+			for (JsonElement el : root.getAsJsonArray()) {
+				if (!el.isJsonObject()) continue;
+				JsonObject obj = el.getAsJsonObject();
+				if (obj.has("id") && profileId.equals(obj.get("id").getAsString())) {
+					if (obj.has("renderer_backend") && !obj.get("renderer_backend").isJsonNull()) {
+						return "vulkan".equalsIgnoreCase(obj.get("renderer_backend").getAsString()) ? "vulkan" : "opengl";
+					}
+					return fallback;
+				}
+			}
+		} catch (Throwable ignored) {
+		}
+		return fallback;
+	}
+
+	public static boolean setConfiguredRendererBackend(String backend) {
+		String norm = "vulkan".equalsIgnoreCase(backend) ? "vulkan" : "opengl";
+		String profileId = System.getProperty("magnetic.profile", "").trim();
+		if (profileId.isEmpty()) {
+			return false;
+		}
+		try {
+			Path profilesPath = Path.of(System.getProperty("user.home"), ".magnetic-client", "profiles.json");
+			if (!Files.isRegularFile(profilesPath)) {
+				return false;
+			}
+			JsonElement root = JsonParser.parseString(Files.readString(profilesPath, StandardCharsets.UTF_8));
+			if (!root.isJsonArray()) {
+				return false;
+			}
+			JsonArray arr = root.getAsJsonArray();
+			boolean updated = false;
+			for (JsonElement el : arr) {
+				if (!el.isJsonObject()) continue;
+				JsonObject obj = el.getAsJsonObject();
+				if (obj.has("id") && profileId.equals(obj.get("id").getAsString())) {
+					obj.addProperty("renderer_backend", norm);
+					updated = true;
+					break;
+				}
+			}
+			if (updated) {
+				Gson gson = new GsonBuilder().setPrettyPrinting().create();
+				Files.writeString(profilesPath, gson.toJson(arr), StandardCharsets.UTF_8);
+				return true;
+			}
+		} catch (Throwable ignored) {
+		}
+		return false;
+	}
+
 	/**
 	 * Safely checks via reflection whether Iris Shaders has an active shaderpack enabled,
 	 * avoiding framebuffer conflicts in MagneticBlurRenderer.
 	 */
 	public static boolean isIrisShaderActive() {
-		if (!isModLoaded("iris")) {
+		if (!IRIS_MOD_LOADED) {
 			return false;
 		}
 		long now = System.currentTimeMillis();

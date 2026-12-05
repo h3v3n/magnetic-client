@@ -32,7 +32,7 @@ import javax.imageio.ImageIO;
  */
 public final class ScreenshotManager {
 	private static final Logger LOGGER = LoggerFactory.getLogger("ScreenshotManager");
-	private static final Identifier TEX_ID = Identifier.fromNamespaceAndPath("modid", "hud/screenshot_preview");
+	private static final Identifier TEX_ID = Identifier.fromNamespaceAndPath("magnetic-client", "hud/screenshot_preview");
 
 	private static @Nullable DynamicTexture previewTex;
 	private static @Nullable NativeImage pendingImage;

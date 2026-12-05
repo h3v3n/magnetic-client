@@ -12,7 +12,7 @@ import net.minecraft.resources.Identifier;
  */
 public final class MagneticKeybinds {
 	public static final KeyMapping.Category MAGNETIC_CATEGORY =
-		KeyMapping.Category.register(Identifier.fromNamespaceAndPath("modid", "magnetic"));
+		KeyMapping.Category.register(Identifier.fromNamespaceAndPath("magnetic-client", "magnetic"));
 
 	public static KeyMapping clickGuiKey;
 	public static KeyMapping zoomKey;

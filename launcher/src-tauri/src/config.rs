@@ -4,12 +4,21 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
+use sysinfo::{MemoryRefreshKind, RefreshKind, System};
 
 pub const DEFAULT_PROFILE_ID: &str = "magnetic-26.1.2-fabric";
 pub const PROFILE_26_3_ID: &str = "magnetic-26.3-fabric";
 pub const DEFAULT_MC_VERSION: &str = "26.1.2";
+/// Minimum Java major version required by Minecraft 26.x / Magnetic Reworked.
+pub const REQUIRED_JAVA_MAJOR: u32 = 25;
 
+#[allow(dead_code)]
 pub fn default_jvm_args() -> String {
+    let (_, max_ram_mb) = compute_dynamic_ram_bounds();
+    default_jvm_args_for_java(Some(25), max_ram_mb)
+}
+
+pub fn legacy_default_jvm_args() -> String {
     [
         "-XX:+UseG1GC",
         "-XX:+ParallelRefProcEnabled",
@@ -33,6 +42,155 @@ pub fn default_jvm_args() -> String {
     .join(" ")
 }
 
+/// Computes safe (min_ram_mb, max_ram_mb) bounds from host physical/available RAM via sysinfo.
+pub fn compute_dynamic_ram_bounds() -> (u32, u32) {
+    let sys = System::new_with_specifics(
+        RefreshKind::nothing().with_memory(MemoryRefreshKind::everything()),
+    );
+    let total_mb = (sys.total_memory() / (1024 * 1024)) as u32;
+    let avail_mb = (sys.available_memory() / (1024 * 1024)) as u32;
+
+    if total_mb == 0 {
+        return (1024, 4096);
+    }
+
+    let os_reserve = (total_mb / 4).max(2048);
+    let igpu_reserve = if total_mb <= 16384 { 1024 } else { 0 };
+
+    let wanted_mb: u32 = if total_mb >= 16384 {
+        4096
+    } else if total_mb >= 10240 {
+        3072
+    } else {
+        2048
+    };
+
+    let by_total = total_mb
+        .saturating_sub(os_reserve)
+        .saturating_sub(igpu_reserve)
+        .max(1536);
+    let by_avail = if avail_mb > 0 {
+        (avail_mb.saturating_mul(3) / 4).max(1536)
+    } else {
+        by_total
+    };
+
+    let raw_max = wanted_mb.min(by_total).min(by_avail).clamp(1536, 8192);
+    let max_ram_mb = ((raw_max / 256) * 256).max(1536);
+    let min_ram_mb = (max_ram_mb / 2).clamp(1024, 2048).min(max_ram_mb);
+    (min_ram_mb, max_ram_mb)
+}
+
+/// Generates JVM GC flags tailored to Java major version (Generational ZGC for JDK 21+, G1GC fallback for older).
+pub fn default_jvm_args_for_java(java_major: Option<u32>, max_ram_mb: u32) -> String {
+    let major = java_major.unwrap_or(25);
+    let mut flags: Vec<String> = Vec::new();
+
+    if major >= 21 && max_ram_mb >= 2048 {
+        flags.push("-XX:+UseZGC".to_string());
+        if (21..=22).contains(&major) {
+            flags.push("-XX:+ZGenerational".to_string());
+        }
+        flags.push("-XX:+AlwaysPreTouch".to_string());
+        flags.push("-XX:+DisableExplicitGC".to_string());
+        flags.push("-XX:+PerfDisableSharedMem".to_string());
+    } else {
+        flags.extend(
+            [
+                "-XX:+UseG1GC",
+                "-XX:+ParallelRefProcEnabled",
+                "-XX:MaxGCPauseMillis=50",
+                "-XX:+UnlockExperimentalVMOptions",
+                "-XX:+DisableExplicitGC",
+                "-XX:G1NewSizePercent=30",
+                "-XX:G1MaxNewSizePercent=40",
+                "-XX:G1HeapRegionSize=8M",
+                "-XX:G1ReservePercent=20",
+                "-XX:G1HeapWastePercent=5",
+                "-XX:G1MixedGCCountTarget=4",
+                "-XX:InitiatingHeapOccupancyPercent=15",
+                "-XX:G1MixedGCLiveThresholdPercent=90",
+                "-XX:G1RSetUpdatingPauseTimePercent=5",
+                "-XX:SurvivorRatio=32",
+                "-XX:+PerfDisableSharedMem",
+                "-XX:MaxTenuringThreshold=1",
+            ]
+            .into_iter()
+            .map(String::from),
+        );
+        if major > 8 {
+            flags.push("-XX:+AlwaysPreTouch".to_string());
+        }
+    }
+
+    if max_ram_mb >= 4096 {
+        flags.push("-XX:ReservedCodeCacheSize=400M".to_string());
+    }
+
+    flags.join(" ")
+}
+
+/// Reconciles configured JVM arguments against the active Java major version and host memory bounds.
+pub fn fit_jvm_args(raw_args: &str, java_major: Option<u32>, max_ram_mb: u32) -> Vec<String> {
+    let trimmed = raw_args.trim();
+    let effective = if trimmed.is_empty() || trimmed == legacy_default_jvm_args() {
+        default_jvm_args_for_java(java_major, max_ram_mb)
+    } else {
+        trimmed.to_string()
+    };
+
+    let major = java_major.unwrap_or(25);
+    let tokens: Vec<String> = effective.split_whitespace().map(String::from).collect();
+
+    let is_gc_selector = |flag: &str| -> bool {
+        matches!(
+            flag,
+            "-XX:+UseZGC"
+                | "-XX:+UseG1GC"
+                | "-XX:+UseParallelGC"
+                | "-XX:+UseSerialGC"
+                | "-XX:+UseShenandoahGC"
+        )
+    };
+    let last_gc_idx = tokens.iter().rposition(|t| is_gc_selector(t));
+
+    let mut out = Vec::new();
+    for (idx, tok) in tokens.into_iter().enumerate() {
+        if is_gc_selector(&tok) && Some(idx) != last_gc_idx {
+            continue;
+        }
+        if tok == "-XX:+ZGenerational" && !(21..=22).contains(&major) {
+            continue;
+        }
+        if tok == "-XX:+UseZGC" && major < 15 {
+            continue;
+        }
+        if tok == "-XX:+AlwaysPreTouch" && major <= 8 {
+            continue;
+        }
+        if !out.contains(&tok) {
+            out.push(tok);
+        }
+    }
+
+    if !out.iter().any(|t| t == "-XX:+IgnoreUnrecognizedVMOptions") {
+        out.insert(0, "-XX:+IgnoreUnrecognizedVMOptions".to_string());
+    }
+
+    out
+}
+
+pub fn detect_java_major_for_path(java_path: &str) -> Option<u32> {
+    let p = Path::new(java_path);
+    if let Some(info) = inspect_java_binary(p) {
+        return info.major_version;
+    }
+    detect_java_installations_sync()
+        .into_iter()
+        .find(|j| j.path == java_path)
+        .and_then(|j| j.major_version)
+}
+
 fn default_ui_language() -> String {
     "en_US".to_string()
 }
@@ -54,10 +212,13 @@ pub struct LauncherConfig {
 impl Default for LauncherConfig {
     fn default() -> Self {
         let detected = detect_java_installations_sync();
-        let best_java = detected
+        let best_java_info = detected
             .iter()
-            .find(|j| j.major_version == Some(25))
-            .or_else(|| detected.first())
+            .find(|j| j.major_version == Some(REQUIRED_JAVA_MAJOR))
+            .or_else(|| find_compatible_java(&detected))
+            .or_else(|| detected.first());
+        let java_major = best_java_info.and_then(|j| j.major_version).or(Some(25));
+        let best_java = best_java_info
             .map(|j| j.path.clone())
             .unwrap_or_else(|| {
                 if cfg!(windows) {
@@ -67,11 +228,13 @@ impl Default for LauncherConfig {
                 }
             });
 
+        let (min_ram_mb, max_ram_mb) = compute_dynamic_ram_bounds();
+
         Self {
-            min_ram_mb: 2048,
-            max_ram_mb: 4096,
+            min_ram_mb,
+            max_ram_mb,
             java_path: best_java,
-            jvm_args: default_jvm_args(),
+            jvm_args: default_jvm_args_for_java(java_major, max_ram_mb),
             close_on_launch: false,
             active_profile_id: DEFAULT_PROFILE_ID.to_string(),
             ms_client_id: None,
@@ -89,6 +252,10 @@ pub struct JavaInstallation {
     pub is_recommended: bool,
 }
 
+fn default_renderer_backend() -> String {
+    "opengl".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Profile {
     pub id: String,
@@ -102,6 +269,8 @@ pub struct Profile {
     pub custom_client_jar: Option<String>,
     #[serde(default)]
     pub last_played: Option<u64>,
+    #[serde(default = "default_renderer_backend")]
+    pub renderer_backend: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -183,6 +352,24 @@ pub fn base_dir() -> Result<PathBuf, String> {
     Ok(dirs.home_dir().join(".magnetic-client"))
 }
 
+/// `~/.magnetic-client/runtime/java-25` – portable Temurin JRE managed by the launcher.
+pub fn java_runtime_dir() -> Result<PathBuf, String> {
+    Ok(base_dir()?.join("runtime").join("java-25"))
+}
+
+/// `java` binary inside the managed runtime (may not exist yet).
+pub fn managed_java_binary() -> Result<PathBuf, String> {
+    let bin = if cfg!(windows) { "java.exe" } else { "java" };
+    Ok(java_runtime_dir()?.join("bin").join(bin))
+}
+
+/// First detected installation satisfying [`REQUIRED_JAVA_MAJOR`] (Java 25 preferred, then newest).
+pub fn find_compatible_java(installs: &[JavaInstallation]) -> Option<&JavaInstallation> {
+    installs
+        .iter()
+        .find(|j| j.major_version.is_some_and(|m| m >= REQUIRED_JAVA_MAJOR))
+}
+
 pub fn profiles_dir() -> Result<PathBuf, String> {
     Ok(base_dir()?.join("profiles"))
 }
@@ -234,6 +421,264 @@ pub fn ensure_profile_subdirs(profile_dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
+fn write_config_if_missing(path: &Path, content: &str) -> Result<(), String> {
+    if path.exists() {
+        return Ok(());
+    }
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("Failed to create config parent {:?}: {}", parent, e))?;
+    }
+    fs::write(path, content).map_err(|e| format!("Failed to write default config {:?}: {}", path, e))
+}
+
+fn parse_mc_major_minor(mc_version: &str) -> (u32, u32) {
+    let clean = mc_version.trim();
+    let parts: Vec<&str> = clean.split('.').collect();
+    let major = parts
+        .first()
+        .and_then(|s| s.parse::<u32>().ok())
+        .unwrap_or(26);
+    let minor = parts
+        .get(1)
+        .and_then(|s| s.parse::<u32>().ok())
+        .unwrap_or(1);
+    (major, minor)
+}
+
+/// Seeds optimized default config/ files and options.txt on first run without overwriting
+/// user-modified files and without forcing any `lang:` setting in options.txt.
+pub fn seed_profile_default_configs(profile_dir: &Path, mc_version: &str) -> Result<(), String> {
+    ensure_profile_subdirs(profile_dir)?;
+
+    let (mc_major, mc_minor) = parse_mc_major_minor(mc_version);
+    let is_mc_26_plus = mc_major >= 26;
+    let is_mc_1_21_6_plus = is_mc_26_plus || (mc_major == 1 && mc_minor >= 21);
+
+    let mut options_lines = vec![
+        "biomeBlendRadius:1",
+        "entityDistanceScaling:0.75",
+        "entityShadows:false",
+        "prioritizeChunkUpdates:0",
+        "mipmapLevels:2",
+        "textureFiltering:0",
+        "particles:1",
+        "renderClouds:\"fast\"",
+        "renderDistance:8",
+        "simulationDistance:8",
+        "skipMultiplayerWarning:true",
+        "telemetryOptInExtra:false",
+        "tutorialStep:none",
+        "joinedFirstServer:true",
+        "darkMojangStudiosBackground:true",
+    ];
+    if is_mc_26_plus {
+        options_lines.push("graphicsPreset:\"custom\"");
+    } else {
+        options_lines.push("graphicsMode:1");
+    }
+    if is_mc_1_21_6_plus {
+        options_lines.push("cutoutLeaves:true");
+        options_lines.push("cloudRange:32");
+        options_lines.push("weatherRadius:5");
+    }
+    let options_content = format!("{}\n", options_lines.join("\n"));
+    write_config_if_missing(&profile_dir.join("options.txt"), &options_content)?;
+
+    let config_dir = profile_dir.join("config");
+
+    write_config_if_missing(
+        &config_dir.join("sodium-options.json"),
+        r#"{
+  "quality": {
+    "weather_quality": "FAST",
+    "hidden_fluid_culling": true
+  },
+  "performance": {
+    "chunk_builder_threads": 0,
+    "chunk_build_defer_mode": "ALWAYS",
+    "use_block_face_culling": true,
+    "use_fog_occlusion": true,
+    "use_entity_culling": true,
+    "animate_only_visible_textures": true,
+    "use_no_error_g_l_context": true,
+    "quad_splitting_mode": "SAFE"
+  }
+}
+"#,
+    )?;
+
+    write_config_if_missing(
+        &config_dir.join("moreculling.toml"),
+        r#"version = 1
+enableSodiumMenu = true
+dontCull = []
+cloudCulling = true
+signTextCulling = false
+rainCulling = true
+useBlockStateCulling = true
+useCustomItemFrameRenderer = false
+itemFrameMapCulling = true
+useItemFrameLOD = true
+itemFrameLODRange = 128
+useItemFrame3FaceCulling = true
+itemFrame3FaceCullingRange = 4.0
+paintingCulling = true
+leavesCullingMode = "CHECK"
+leavesCullingAmount = 2
+includeMangroveRoots = true
+endGatewayCulling = true
+beaconBeamCulling = true
+useOnModdedBlocksByDefault = true
+
+[modCompatibility]
+minecraft = true
+"#,
+    )?;
+
+    write_config_if_missing(
+        &config_dir.join("moonrise.yml"),
+        r#"version: 1
+chunk-loading:
+  basic:
+    player-max-send-rate: -1.0
+    player-max-load-rate: -1.0
+    player-max-gen-rate: -1.0
+    player-chunk-unload-delay: 0t
+  advanced:
+    auto-config-send-distance: true
+    player-max-concurrent-chunk-loads: 0
+    player-max-concurrent-chunk-generates: 0
+chunk-saving:
+  auto-save-interval: 5m
+  max-auto-save-chunks-per-tick: 12
+  min-chunk-unload-count: 50
+  min-chunk-unload-fraction: 0.05
+  sync-chunk-writes: false
+worker-pool:
+  worker-threads: -1
+  io-threads: -1
+tick-loop:
+  catchup-ticks: 5
+"#,
+    )?;
+
+    write_config_if_missing(
+        &config_dir.join("entityculling.json"),
+        r#"{
+  "configVersion": 9,
+  "safeMode": true,
+  "renderNametagsThroughWalls": true,
+  "tracingDistance": 128,
+  "sleepDelay": 10,
+  "hitboxLimit": 50,
+  "captureRate": 5,
+  "tickCulling": true,
+  "blockEntityFrustumCulling": true,
+  "skipEntityCulling": false,
+  "skipBlockEntityCulling": false
+}
+"#,
+    )?;
+
+    write_config_if_missing(
+        &config_dir.join("immediatelyfast.json"),
+        r#"{
+  "enhanced_batching": true,
+  "font_atlas_resizing": true,
+  "font_atlas_size": 1024,
+  "map_atlas_generation": true,
+  "map_atlas_size": 2048,
+  "skip_text_translucency_sorting": true,
+  "fast_text_lookup": true,
+  "avoid_redundant_framebuffer_switching": true,
+  "batch_animated_item_updates": true,
+  "fast_gui_layer_lookup": true,
+  "experimental_sign_text_buffering": false
+}
+"#,
+    )?;
+
+    write_config_if_missing(
+        &config_dir.join("dynamic_fps.json"),
+        r#"{
+  "idle": {
+    "condition": "none"
+  },
+  "battery_tracker": {
+    "notifications": false
+  },
+  "download_natives": false,
+  "states": {
+    "unfocused": {
+      "frame_rate_target": 30,
+      "run_garbage_collector": false
+    },
+    "invisible": {
+      "frame_rate_target": 0,
+      "run_garbage_collector": false
+    }
+  }
+}
+"#,
+    )?;
+
+    write_config_if_missing(
+        &config_dir.join("fastquit.toml"),
+        r#"renderSavingScreen = false
+showToasts = false
+showSavingTime = "FALSE"
+allowMultipleServers = false
+"#,
+    )?;
+
+    write_config_if_missing(
+        &config_dir.join("rrls.toml"),
+        r#"[global]
+hideOverlays = "RELOADING"
+blockOverlay = false
+miniRender = true
+enableScissor = false
+
+[other]
+resetResources = true
+reInitScreen = true
+"#,
+    )?;
+
+    if mc_version == "26.1.2" {
+        write_config_if_missing(
+            &config_dir.join("vulkanmod_settings.json"),
+            r#"{
+  "advCulling": 2,
+  "indirectDraw": true,
+  "uniqueOpaqueLayer": true,
+  "entityCulling": true,
+  "device": -1,
+  "useWayland": false,
+  "ambientOcclusion": 0,
+  "frameQueueSize": 2,
+  "builderThreads": 0,
+  "backFaceCulling": true,
+  "textureAnimations": false
+}
+"#,
+        )?;
+    }
+
+    write_config_if_missing(
+        &config_dir.join("iris.properties"),
+        "disableUpdateMessage=true\nmaxShadowRenderDistance=6\nenableShaders=false\n",
+    )?;
+
+    write_config_if_missing(
+        &config_dir.join("ferritecore.mixin.properties"),
+        "replaceNeighborLookup=true\nreplacePropertyMap=true\nblockstateCacheDeduplication=true\ndataComponentPatch=true\n",
+    )?;
+
+    Ok(())
+}
+
 pub fn ensure_launcher_structure() -> Result<(), String> {
     let root = base_dir()?;
     let dirs = [
@@ -252,9 +697,9 @@ pub fn ensure_launcher_structure() -> Result<(), String> {
     }
 
     let default_profile_dir = profiles_dir()?.join(DEFAULT_PROFILE_ID);
-    ensure_profile_subdirs(&default_profile_dir)?;
+    seed_profile_default_configs(&default_profile_dir, DEFAULT_MC_VERSION)?;
     let profile_26_3_dir = profiles_dir()?.join(PROFILE_26_3_ID);
-    ensure_profile_subdirs(&profile_26_3_dir)?;
+    seed_profile_default_configs(&profile_26_3_dir, "26.3")?;
 
     let config_path = config_file_path()?;
     if !config_path.exists() {
@@ -276,6 +721,7 @@ pub fn ensure_launcher_structure() -> Result<(), String> {
             created_at: unix_timestamp(),
             custom_client_jar: Some("magnetic-reworked-26.1.2.jar".to_string()),
             last_played: None,
+            renderer_backend: "opengl".to_string(),
         };
         let profile_26_3 = Profile {
             id: PROFILE_26_3_ID.to_string(),
@@ -288,6 +734,7 @@ pub fn ensure_launcher_structure() -> Result<(), String> {
             created_at: unix_timestamp(),
             custom_client_jar: Some("magnetic-reworked-26.3.jar".to_string()),
             last_played: None,
+            renderer_backend: "opengl".to_string(),
         };
         let json = serde_json::to_string_pretty(&vec![default_profile, profile_26_3])
             .map_err(|e| e.to_string())?;
@@ -309,6 +756,7 @@ pub fn ensure_launcher_structure() -> Result<(), String> {
                         created_at: unix_timestamp(),
                         custom_client_jar: Some("magnetic-reworked-26.1.2.jar".to_string()),
                         last_played: None,
+                        renderer_backend: "opengl".to_string(),
                     },
                 );
                 changed = true;
@@ -325,6 +773,7 @@ pub fn ensure_launcher_structure() -> Result<(), String> {
                     created_at: unix_timestamp(),
                     custom_client_jar: Some("magnetic-reworked-26.3.jar".to_string()),
                     last_played: None,
+                    renderer_backend: "opengl".to_string(),
                 });
                 changed = true;
             }
@@ -475,6 +924,11 @@ fn inspect_java_binary(path: &Path) -> Option<JavaInstallation> {
 pub fn detect_java_installations_sync() -> Vec<JavaInstallation> {
     let mut candidates: Vec<PathBuf> = Vec::new();
     let java_bin = if cfg!(windows) { "java.exe" } else { "java" };
+
+    // Launcher-managed portable JRE (downloaded automatically when nothing >= 25 is installed)
+    if let Ok(managed) = managed_java_binary() {
+        candidates.push(managed);
+    }
 
     if let Ok(java_home) = std::env::var("JAVA_HOME") {
         candidates.push(PathBuf::from(java_home).join("bin").join(java_bin));
@@ -633,10 +1087,13 @@ pub async fn create_profile(
     }
 
     let profile_dir = profiles_dir()?.join(&id);
-    ensure_profile_subdirs(&profile_dir)?;
-
     let trimmed_mc = mc_version.trim().to_string();
     let norm_loader = loader.trim().to_lowercase();
+    if norm_loader == "fabric" {
+        seed_profile_default_configs(&profile_dir, &trimmed_mc)?;
+    } else {
+        ensure_profile_subdirs(&profile_dir)?;
+    }
     let auto_custom_jar = if norm_loader == "fabric" && (trimmed_mc == "26.3" || trimmed_mc == "26.1.2") {
         Some(format!("magnetic-reworked-{}.jar", trimmed_mc))
     } else {
@@ -654,6 +1111,7 @@ pub async fn create_profile(
         created_at: unix_timestamp(),
         custom_client_jar: auto_custom_jar,
         last_played: None,
+        renderer_backend: "opengl".to_string(),
     };
 
     profiles.push(new_profile.clone());
@@ -871,6 +1329,7 @@ pub async fn update_profile_settings(
     name: Option<String>,
     mc_version: Option<String>,
     loader: Option<String>,
+    renderer_backend: Option<String>,
 ) -> Result<Profile, String> {
     let mut profiles = load_profiles_sync()?;
     let idx = profiles
@@ -894,6 +1353,14 @@ pub async fn update_profile_settings(
         if !trimmed.is_empty() {
             profiles[idx].loader = trimmed;
         }
+    }
+    if let Some(rb) = renderer_backend {
+        let norm = rb.trim().to_lowercase();
+        profiles[idx].renderer_backend = if norm == "vulkan" {
+            "vulkan".to_string()
+        } else {
+            "opengl".to_string()
+        };
     }
     let updated = profiles[idx].clone();
     save_profiles_sync(&profiles)?;

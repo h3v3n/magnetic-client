@@ -14,6 +14,7 @@
       <div class="orb orb-2"></div>
       <div class="panorama-glow"></div>
       <div class="grid-overlay"></div>
+      <div class="edge-vignette"></div>
     </div>
 
     <!-- Persistent WebGL 3D Skin Stage -->
@@ -21,15 +22,19 @@
       <div class="skin-stage-glow"></div>
       <canvas id="skin-canvas"></canvas>
       <div class="skin-stage-hud">
-        <button id="skin-anim-toggle" class="icon-pill" title="Toggle walking animation" data-i18n="skin.walk" data-i18n-title="skin.walkTitle">▶ Walk</button>
-        <button id="skin-reset-cam" class="icon-pill" title="Reset camera" data-i18n="skin.reset" data-i18n-title="skin.resetTitle">⟲ Reset</button>
+        <button id="skin-anim-toggle" class="skin-icon-btn" title="Toggle walking animation" data-i18n-title="skin.walkTitle" aria-label="Walk">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path class="ico-play" d="M5 3.5v9l7-4.5z" /><path class="ico-pause" d="M4.5 3.5h2.5v9H4.5zM9 3.5h2.5v9H9z" /></svg>
+        </button>
+        <button id="skin-reset-cam" class="skin-icon-btn" title="Reset camera" data-i18n-title="skin.resetTitle" aria-label="Reset">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.2 8a4.8 4.8 0 1 0 1.5-3.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" /><path d="M3 2.4v3.2h3.2" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" /></svg>
+        </button>
       </div>
     </div>
 
     <div id="app" class="app-shell">
       <!-- ==================== TOP NAVIGATION BAR ==================== -->
-      <header class="top-bar glass-surface">
-        <div class="top-bar-left">
+      <header class="top-bar">
+        <div class="top-bar-left glass-island">
           <div class="brand-pill">
             <img src="/src/assets/magnetic-logo.svg" class="brand-logo" alt="Magnetic Black Hole" />
             <div class="brand-copy">
@@ -39,6 +44,7 @@
           </div>
 
           <nav class="top-nav" aria-label="Main navigation" data-i18n-aria-label="nav.aria">
+            <span class="top-nav-indicator" aria-hidden="true"></span>
             <button class="top-tab is-active" data-view="home" data-i18n="nav.home">Home</button>
             <button class="top-tab" data-view="versions" data-i18n="nav.versions">Versions</button>
             <button class="top-tab" data-view="mods" data-i18n="nav.mods">Mods &amp; Pack Creator</button>
@@ -47,7 +53,7 @@
           </nav>
         </div>
 
-        <div class="top-bar-right">
+        <div class="top-bar-right glass-island">
           <button id="btn-top-friends" class="top-action-btn" title="Friends &amp; Groups" data-i18n-title="top.friendsTitle">
             <span class="action-icon">◎</span>
             <span data-i18n="top.friends">Friends</span>
@@ -87,6 +93,7 @@
         <section id="view-home" class="view is-active" data-view="home">
           <div class="home-layout">
             <div class="home-hero-space">
+              <div class="glass-island home-hero-card">
               <div class="home-badge-row">
                 <span class="meta-pill is-accent">MC <strong id="home-mc-ver">26.1.2</strong></span>
                 <span class="meta-pill" id="home-loader-pill">FABRIC</span>
@@ -100,6 +107,7 @@
               <div class="home-quick-actions">
                 <button id="btn-home-sync-opt" class="btn-secondary" data-i18n="home.syncOpt">⚡ Sync Optimization Pack</button>
                 <button id="btn-toggle-console" class="btn-ghost" data-i18n="home.console">⌘ Log Console</button>
+              </div>
               </div>
 
               <div id="console-drawer" class="glass-surface console-card is-collapsed">
@@ -399,24 +407,27 @@
       </main>
 
       <!-- ==================== BOTTOM LAUNCH BAR (HOME + SETTINGS) ==================== -->
-      <footer id="bottom-launch-bar" class="bottom-launch-bar glass-surface">
-        <div class="launch-bar-left">
+      <footer id="bottom-launch-bar" class="bottom-launch-bar">
+        <div class="launch-bar-left dock-pill glass-island">
           <div class="custom-dropdown launch-profile-dd" id="launch-profile-dropdown"></div>
-          <button id="btn-show-all-versions" class="btn-secondary" data-i18n="launch.showAllVersions">All Versions</button>
+          <span class="dock-sep" aria-hidden="true"></span>
+          <button id="btn-show-all-versions" class="dock-ghost-btn" data-i18n="launch.showAllVersions">All Versions</button>
         </div>
 
-        <div class="launch-bar-center">
+        <div class="launch-bar-center dock-pill glass-island" id="launch-status-pill" data-state="idle">
           <div class="launch-status-row">
-            <span id="launch-status-text" data-i18n="launch.ready">Ready to launch</span>
-            <span id="launch-percent-text">0%</span>
+            <span class="launch-status-dot" aria-hidden="true"></span>
+            <span id="launch-status-text">Ready to launch</span>
+            <span id="launch-percent-text"></span>
           </div>
           <div class="progress-track">
             <div id="launch-progress-bar" class="progress-fill" style="width: 0%"></div>
           </div>
         </div>
 
-        <div class="launch-bar-right">
+        <div class="launch-bar-right dock-pill glass-island">
           <button id="btn-play" class="btn-play">
+            <span class="btn-play-glow" aria-hidden="true"></span>
             <span class="btn-play-label" data-i18n="versions.btnPlay">▶ PLAY</span>
           </button>
         </div>
@@ -502,6 +513,11 @@
 
           <label data-i18n="modal.loaderLabel">Mod Loader</label>
           <div class="custom-dropdown" id="edit-inst-loader-dropdown"></div>
+
+          <div id="edit-inst-renderer-wrap" class="is-hidden" style="margin-top:8px">
+            <label data-i18n="modal.rendererLabel">Renderer (26.1.2)</label>
+            <div class="custom-dropdown" id="edit-inst-renderer-dropdown"></div>
+          </div>
         </div>
         <div class="modal-foot">
           <button class="btn-ghost" data-close-modal="modal-instance-settings" data-i18n="modal.cancel">Cancel</button>

@@ -83,7 +83,7 @@ public final class MagneticCosmeticsManager {
 		try (InputStream in = Files.newInputStream(pngPath)) {
 			NativeImage img = NativeImage.read(in);
 			String safeName = capeId.toLowerCase().replaceAll("[^a-z0-9_]", "_");
-			Identifier id = Identifier.fromNamespaceAndPath("modid", "textures/cosmetics/cape_" + safeName + ".png");
+			Identifier id = Identifier.fromNamespaceAndPath("magnetic-client", "textures/cosmetics/cape_" + safeName + ".png");
 			DynamicTexture tex = new DynamicTexture(() -> "magnetic_cape_" + safeName, img);
 			mc.getTextureManager().register(id, tex);
 			CUSTOM_CAPE_TEXTURES.put(capeId, id);
