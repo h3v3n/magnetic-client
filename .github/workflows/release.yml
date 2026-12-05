@@ -1,21 +1,23 @@
-name: Build Magnetic Launcher
+name: Release Magnetic Launcher
 
 on:
-  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
 
 permissions:
   contents: write
 
 jobs:
-  build:
+  publish-tauri:
     strategy:
       fail-fast: false
       matrix:
         include:
-          - platform: ubuntu-22.04
-            args: '--bundles appimage'
           - platform: windows-latest
-            args: '--bundles nsis'
+            args: ''
+          - platform: ubuntu-22.04
+            args: ''
 
     runs-on: ${{ matrix.platform }}
     steps:
@@ -24,7 +26,7 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: lts/*
 
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
@@ -36,20 +38,17 @@ jobs:
           sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
 
       - name: Install frontend dependencies
-        working-directory: ./launcher
+        working-directory: launcher
         run: npm install
 
-      - name: Build Tauri app
-        uses: tauri-apps/tauri-action@v0
+      - uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
-          projectPath: ./launcher
+          projectPath: launcher
+          tagName: ${{ github.ref_name }}
+          releaseName: 'Magnetic Client ${{ github.ref_name }}'
+          releaseBody: 'See the assets below to download Magnetic Launcher for Windows and Linux.'
+          releaseDraft: true
+          prerelease: true
           args: ${{ matrix.args }}
-
-      - name: Upload built bundles
-        uses: actions/upload-artifact@v4
-        with:
-          name: magnetic-launcher-${{ matrix.platform }}
-          path: |
-            launcher/src-tauri/target/release/bundle/appimage/*.AppImage
-            launcher/src-tauri/target/release/bundle/nsis/*.exe
-          if-no-files-found: warn
