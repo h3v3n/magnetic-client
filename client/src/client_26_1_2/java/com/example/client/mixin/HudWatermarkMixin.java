@@ -2,6 +2,7 @@ package com.example.client.mixin;
 
 import com.example.bridge.LauncherBridge;
 import com.example.client.modules.MagneticModules;
+import com.example.client.modules.hud.ModernHotbarRenderer;
 import com.example.client.modules.hud.HudWidgetRenderer;
 import com.example.client.modules.hud.ScoreboardAndBossHud;
 import com.example.client.modules.pvp.CrosshairRenderer;
@@ -11,7 +12,6 @@ import com.example.client.render.MotionEngine;
 import com.example.client.render.Render2D;
 import com.example.client.render.SmoothFontRenderer;
 import com.example.client.ui.MagneticTheme;
-import net.minecraft.client.AttackIndicatorStatus;
 import net.minecraft.client.DeltaTracker;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
@@ -19,10 +19,8 @@ import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.Gui;
 import net.minecraft.client.gui.contextualbar.ContextualBarRenderer;
 import net.minecraft.client.gui.screens.LevelLoadingScreen;
-import net.minecraft.client.renderer.RenderPipelines;
 import net.minecraft.resources.Identifier;
 import net.minecraft.util.Mth;
-import net.minecraft.world.entity.HumanoidArm;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.scores.Objective;
@@ -48,14 +46,6 @@ public abstract class HudWatermarkMixin {
 	private Minecraft minecraft;
 
 	@Shadow
-	@Final
-	private static Identifier HOTBAR_ATTACK_INDICATOR_BACKGROUND_SPRITE;
-
-	@Shadow
-	@Final
-	private static Identifier HOTBAR_ATTACK_INDICATOR_PROGRESS_SPRITE;
-
-	@Shadow
 	protected abstract Player getCameraPlayer();
 
 	@Shadow
@@ -64,8 +54,6 @@ public abstract class HudWatermarkMixin {
 	@Shadow
 	protected abstract void extractTextureOverlay(GuiGraphicsExtractor graphics, Identifier texture, float alpha);
 
-	@Unique
-	private MotionEngine.TimedValue magnetic$hotbarSlotAnim;
 	@Unique
 	private MotionEngine.TimedValue magnetic$hpAnim;
 	@Unique
@@ -78,12 +66,6 @@ public abstract class HudWatermarkMixin {
 	private MotionEngine.TimedValue magnetic$airAnim;
 	@Unique
 	private MotionEngine.TimedValue magnetic$xpAnim;
-	@Unique
-	private int magnetic$cachedFps = -1;
-	@Unique
-	private String magnetic$cachedFpsStr = "0 FPS";
-	@Unique
-	private float magnetic$cachedFpsWidth = -1.0F;
 
 	@Inject(method = "extractCrosshair", at = @At("HEAD"), cancellable = true)
 	private void magnetic$customCrosshair(GuiGraphicsExtractor graphics, DeltaTracker deltaTracker, CallbackInfo ci) {
@@ -131,61 +113,10 @@ public abstract class HudWatermarkMixin {
 		Render2D.warmup();
 		SmoothFontRenderer.warmup();
 
-		int center = graphics.guiWidth() / 2;
-		int screenH = graphics.guiHeight();
-		int selectedSlot = Mth.clamp(player.getInventory().getSelectedSlot(), 0, 8);
-		if (this.magnetic$hotbarSlotAnim == null) {
-			this.magnetic$hotbarSlotAnim = new MotionEngine.TimedValue(selectedSlot);
-		}
-		this.magnetic$hotbarSlotAnim.setTarget(selectedSlot);
-
 		int accent = MagneticTheme.resolveAccentColor(LauncherBridge.getCachedState());
-		float barW = 186.0F;
-		float barH = 26.0F;
-		float barX = center - barW * 0.5F;
-		float barY = screenH - 28.0F;
-
-		boolean useBlur = MagneticModules.config().hudRealTimeBlur
-			&& !com.example.client.modules.compat.OptimizationCompat.isIrisShaderActive()
-			&& MagneticBlurRenderer.getInstance().getBlurTextureView(false) != null;
-		if (useBlur) {
-			Render2D.drawFrostedGlassPanel(graphics, barX, barY, barW, barH, 9.0F, 0x9009090D, 0x1AFFFFFF, false);
-		} else {
-			Render2D.drawRoundedPanel(graphics, barX, barY, barW, barH, 9.0F, 0xAA09090D, 0x1AFFFFFF);
-		}
-
-		float pillX = barX + 3.0F + this.magnetic$hotbarSlotAnim.get() * 20.0F;
-		Render2D.drawRoundedPanel(graphics, pillX, barY + 2.5F, 20.0F, 21.0F, 6.5F,
-			MagneticTheme.withAlpha(accent, 42), MagneticTheme.withAlpha(accent, 215));
-
-		for (int slot = 0; slot < 9; slot++) {
-			int sx = Math.round(barX + 5.0F + slot * 20.0F);
-			int sy = Math.round(barY + 5.0F);
-			this.extractSlot(graphics, sx, sy, deltaTracker, player, player.getInventory().getItem(slot), slot + 1);
-		}
-
-		ItemStack offhand = player.getOffhandItem();
-		if (!offhand.isEmpty()) {
-			boolean leftSide = player.getMainArm().getOpposite() == HumanoidArm.LEFT;
-			float ox = leftSide ? (barX - 30.0F) : (barX + barW + 4.0F);
-			if (useBlur) {
-				Render2D.drawFrostedGlassPanel(graphics, ox, barY, 26.0F, barH, 8.0F, 0x9009090D, 0x18FFFFFF, false);
-			} else {
-				Render2D.drawRoundedPanel(graphics, ox, barY, 26.0F, barH, 8.0F, 0xAA09090D, 0x18FFFFFF);
-			}
-			this.extractSlot(graphics, Math.round(ox + 5.0F), Math.round(barY + 5.0F), deltaTracker, player, offhand, 10);
-		}
-
-		if (this.minecraft.options.attackIndicator().get() == AttackIndicatorStatus.HOTBAR) {
-			float strength = this.minecraft.player.getAttackStrengthScale(0.0F);
-			if (strength < 1.0F) {
-				int ax = center + 98;
-				int ay = screenH - 22;
-				int prog = (int) (strength * 19.0F);
-				graphics.blitSprite(RenderPipelines.GUI_TEXTURED, HOTBAR_ATTACK_INDICATOR_BACKGROUND_SPRITE, ax, ay, 18, 18);
-				graphics.blitSprite(RenderPipelines.GUI_TEXTURED, HOTBAR_ATTACK_INDICATOR_PROGRESS_SPRITE, 18, 18, 0, 18 - prog, ax, ay + 18 - prog, 18, prog);
-			}
-		}
+		boolean useBlur = ModernHotbarRenderer.blurAvailable(MagneticBlurRenderer.getInstance().getBlurTextureView(false) != null);
+		ModernHotbarRenderer.render(this.minecraft, graphics, player, accent, useBlur,
+			(x, y, stack, seed) -> this.extractSlot(graphics, x, y, deltaTracker, player, stack, seed));
 
 		ci.cancel();
 	}
@@ -376,32 +307,10 @@ public abstract class HudWatermarkMixin {
 		LauncherBridge.BridgeState bridge = LauncherBridge.getCachedState();
 		int accent = MagneticTheme.resolveAccentColor(bridge);
 
-		// Liquid Glass brand / FPS pill: logo + MAGNETIC | muted "FPS" label + bright value
+		// Liquid Glass brand / FPS pill (logo and FPS independently toggleable)
+		com.example.client.modules.hud.HudBrandWatermark.render(this.minecraft, graphics, accent);
 		SmoothFontRenderer bold = SmoothFontRenderer.bold();
 		SmoothFontRenderer regular = SmoothFontRenderer.regular();
-		int curFps = this.minecraft.getFps();
-		if (curFps != this.magnetic$cachedFps || this.magnetic$cachedFpsWidth < 0.0F) {
-			this.magnetic$cachedFps = curFps;
-			this.magnetic$cachedFpsStr = Integer.toString(curFps);
-			this.magnetic$cachedFpsWidth = bold.getWidth(this.magnetic$cachedFpsStr, 8.2F);
-		}
-		float x = 10.0F;
-		float y = 10.0F;
-		float h = 22.0F;
-		float brandW = bold.getWidth("MAGNETIC", 8.4F);
-		float labelW = regular.getWidth("FPS", com.example.client.modules.hud.HudGlass.LABEL_SIZE);
-		float sepX = x + 22.0F + brandW + 7.0F;
-		float w = (sepX - x) + 8.0F + labelW + 5.0F + Math.max(this.magnetic$cachedFpsWidth, bold.getWidth("000", 8.2F)) + 9.0F;
-		boolean blur = MagneticModules.shouldCaptureRealtimeHudBlur() && com.example.client.modules.hud.HudGlass.blurAvailable();
-		com.example.client.modules.hud.HudGlass.surface(graphics, x, y, w, h, 10.0F, accent,
-			com.example.client.modules.hud.HudGlass.BORDER, blur, true);
-		Render2D.drawBlackHoleLogo(graphics, x + 12.0F, y + h * 0.5F, 7.0F, accent, 1.0F);
-		bold.drawString(graphics, "MAGNETIC", x + 22.0F, y + com.example.client.modules.hud.HudGlass.textY(h, 8.4F), 8.4F, 0xFFF4F4F5);
-		Render2D.drawRoundedRect(graphics, sepX, y + 6.0F, 1.0F, h - 12.0F, 0.5F, 0x1CFFFFFF);
-		regular.drawString(graphics, "FPS", sepX + 8.0F, y + com.example.client.modules.hud.HudGlass.textY(h, com.example.client.modules.hud.HudGlass.LABEL_SIZE) + 0.6F,
-			com.example.client.modules.hud.HudGlass.LABEL_SIZE, com.example.client.modules.hud.HudGlass.LABEL);
-		bold.drawString(graphics, this.magnetic$cachedFpsStr, x + w - 9.0F - this.magnetic$cachedFpsWidth,
-			y + com.example.client.modules.hud.HudGlass.textY(h, 8.2F), 8.2F, 0xFFF4F4F5);
 
 		float sw = graphics.guiWidth();
 		float sh = graphics.guiHeight();

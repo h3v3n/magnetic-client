@@ -820,6 +820,12 @@ public class MagneticOptionsScreen extends Screen {
 		rows.add(new BoolRow(MagneticI18n.tr("HUD Widget Background Blur", "Rozmycie tła widgetów HUD"),
 			() -> MagneticModules.config().hudRealTimeBlur,
 			val -> { MagneticModules.config().hudRealTimeBlur = val; MagneticModules.save(); }));
+		rows.add(new BoolRow(MagneticI18n.tr("HUD Corner Logo (MAGNETIC)", "Logo w rogu HUD (MAGNETIC)"),
+			() -> MagneticModules.config().hudShowLogo,
+			val -> { MagneticModules.config().hudShowLogo = val; MagneticModules.save(); }));
+		rows.add(new BoolRow(MagneticI18n.tr("HUD FPS Counter", "Licznik FPS na HUD"),
+			() -> MagneticModules.config().hudShowFps,
+			val -> { MagneticModules.config().hudShowFps = val; MagneticModules.save(); }));
 		rows.add(new BoolRow(MagneticI18n.tr("Smooth Sneak (Camera Interpolation)", "Smooth Sneak (płynne kucanie)"),
 			() -> MagneticModules.config().smoothSneak,
 			val -> { MagneticModules.config().smoothSneak = val; MagneticModules.save(); }));

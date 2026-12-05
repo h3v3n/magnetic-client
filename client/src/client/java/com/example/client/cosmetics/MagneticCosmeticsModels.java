@@ -77,25 +77,14 @@ public final class MagneticCosmeticsModels {
 
 		public void setupAnim(AvatarRenderState state) {
 			this.root.resetPose();
-			float speed = Mth.clamp(state.walkAnimationSpeed, 0.0F, 1.25F);
-			// Constant angular frequency prevents phase jumps when speed changes
-			float wavePhase = state.ageInTicks * 0.14F;
-
-			float baseLeanDeg = 6.0F + Mth.clamp(state.capeLean, 0.0F, 90.0F) * 0.42F + Mth.clamp(state.capeFlap, -4.0F, 22.0F) * 0.40F + speed * 14.0F;
-			if (state.isCrouching) {
-				baseLeanDeg += 14.0F;
-			}
-			baseLeanDeg = Mth.clamp(baseLeanDeg, 5.0F, 68.0F);
-
-			float waveAmp = (1.2F + speed * 3.8F) * ((float) Math.PI / 180.0F);
-
-			this.seg0.xRot = baseLeanDeg * ((float) Math.PI / 180.0F) + Mth.sin(wavePhase) * (waveAmp * 0.35F);
-			this.seg0.zRot = (state.capeLean2 * 0.35F) * ((float) Math.PI / 180.0F);
-			this.seg0.yRot = (state.capeLean2 * 0.25F) * ((float) Math.PI / 180.0F);
-
-			this.seg1.xRot = Mth.sin(wavePhase - 0.85F) * (waveAmp * 0.75F) + speed * 0.056F;
-			this.seg2.xRot = Mth.sin(wavePhase - 1.70F) * (waveAmp * 0.90F) + speed * 0.049F;
-			this.seg3.xRot = Mth.sin(wavePhase - 2.55F) * (waveAmp * 1.05F) + speed * 0.042F;
+			CapePhysics.Pose cape = CapePhysics.solve(state);
+			float d2r = (float) Math.PI / 180.0F;
+			this.seg0.xRot = cape.bend[0] * d2r;
+			this.seg0.zRot = cape.rootRoll * d2r;
+			this.seg0.yRot = cape.rootYaw * d2r;
+			this.seg1.xRot = cape.bend[1] * d2r;
+			this.seg2.xRot = cape.bend[2] * d2r;
+			this.seg3.xRot = cape.bend[3] * d2r;
 		}
 	}
 

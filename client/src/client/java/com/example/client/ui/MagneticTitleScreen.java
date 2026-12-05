@@ -460,7 +460,7 @@ public class MagneticTitleScreen extends Screen {
 		Render2D.drawFrostedGlassPanel(graphics, margin, topY, logoW, pillH, 9.0F, MagneticTheme.GLASS_TINT, MagneticTheme.GLASS_BORDER);
 		Render2D.drawBlackHoleLogo(graphics, margin + 19.0F, topY + pillH * 0.5F, compact ? 10.5F : 12.0F, accentColor, 1.0F);
 		bold.drawString(graphics, "MAGNETIC", margin + 36.0F, topY + (compact ? 6.5F : 8.5F), compact ? 13.0F : 14.5F, MagneticTheme.TEXT_PRIMARY);
-		regular.drawString(graphics, "REWORKED 26.3", margin + 36.5F, topY + (compact ? 20.0F : 23.0F), 7.0F, MagneticTheme.TEXT_SECONDARY);
+		regular.drawString(graphics, "REWORKED " + net.minecraft.SharedConstants.getCurrentVersion().name(), margin + 36.5F, topY + (compact ? 20.0F : 23.0F), 7.0F, MagneticTheme.TEXT_SECONDARY);
 
 		// RAM / CPU / GPU Telemetry Pill beside logo
 		SystemTelemetry.Snapshot tel = SystemTelemetry.getSnapshot();

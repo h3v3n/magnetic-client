@@ -542,17 +542,117 @@ public final class Render2D {
 			return;
 		}
 		float prox = 1.0F - (edgeDist / 18.0F);
-		int alphaByte = Math.max(0, Math.min(72, Math.round(255.0F * 0.16F * strength * prox)));
-		if (alphaByte <= 1) {
+		float peak = Math.min(72.0F, 255.0F * 0.16F * strength * prox);
+		if (peak <= 1.0F) {
 			return;
 		}
-		float inset = Math.min(2.0F, Math.max(0.5F, radius * 0.18F));
-		pushScissor(graphics, x + inset, y + inset, Math.max(1.0F, width - inset * 2.0F), Math.max(1.0F, height - inset * 2.0F));
 		float glowR = Math.max(26.0F, Math.min(Math.max(width, height) * 0.85F, 92.0F));
-		QuadBatch batch = new QuadBatch(24);
-		addDisc(batch, mouseX, mouseY, glowR, (alphaByte << 24) | 0xFFFFFF, 0x00FFFFFF, 24);
+		addRoundedClippedGlow(graphics, x, y, width, height, radius, mouseX, mouseY, glowR, peak);
+	}
+
+	/**
+	 * Radial glow centred on (mx, my), analytically clipped to the rounded rect (x, y, w, h, radius) – the exact
+	 * bounds of the card/button background. The rect is tessellated into row bands that follow the corner arcs,
+	 * and every vertex is shaded with the radial falloff × a 1.5 px inner edge fade (SDF), so the light never
+	 * spills past the rounded corners and has no hard edge against the border.
+	 */
+	private static void addRoundedClippedGlow(GuiGraphicsExtractor graphics, float x, float y, float w, float h, float radius,
+											  float mx, float my, float glowR, float peakAlpha) {
+		final float inset = 1.0F;
+		final float fade = 1.5F;
+		final float cell = 5.0F;
+		float sx0 = x + inset, sy0 = y + inset, sx1 = x + w - inset, sy1 = y + h - inset;
+		float sw = sx1 - sx0, sh = sy1 - sy0;
+		if (sw <= 1.0F || sh <= 1.0F) {
+			return;
+		}
+		float rr = Math.max(0.0F, Math.min(radius - inset, Math.min(sw, sh) * 0.5F));
+		float gy0 = Math.max(sy0, my - glowR), gy1 = Math.min(sy1, my + glowR);
+		if (gy1 <= gy0 || mx + glowR <= sx0 || mx - glowR >= sx1) {
+			return;
+		}
+
+		// Row breakpoints: dense through the corner arcs and the edge fade, coarse in the middle
+		float[] ys = new float[64];
+		int ny = 0;
+		ys[ny++] = sy0;
+		ys[ny++] = sy1;
+		ys[ny++] = Math.min(sy1, sy0 + fade);
+		ys[ny++] = Math.max(sy0, sy1 - fade);
+		if (rr > 0.0F) {
+			int steps = Math.max(1, (int) Math.ceil(rr / 1.5F));
+			for (int i = 1; i <= steps && ny < ys.length - 2; i++) {
+				float o = rr * i / steps;
+				ys[ny++] = sy0 + o;
+				ys[ny++] = sy1 - o;
+			}
+		}
+		for (float yy = sy0 + cell; yy < sy1 && ny < ys.length; yy += cell) {
+			ys[ny++] = yy;
+		}
+		Arrays.sort(ys, 0, ny);
+
+		// Column breakpoints (normalised across each row's span so cells follow the arcs)
+		float[] us = new float[160];
+		int nu = 0;
+		us[nu++] = 0.0F;
+		us[nu++] = Math.min(1.0F, fade / sw);
+		int cols = Math.min(150, Math.max(1, (int) Math.ceil(sw / cell)));
+		for (int i = 1; i < cols; i++) {
+			us[nu++] = (float) i / cols;
+		}
+		us[nu++] = Math.max(0.0F, 1.0F - fade / sw);
+		us[nu++] = 1.0F;
+		Arrays.sort(us, 0, nu);
+
+		float cxr = (sx0 + sx1) * 0.5F, cyr = (sy0 + sy1) * 0.5F;
+		float hx = sw * 0.5F, hy = sh * 0.5F;
+		float invR = 1.0F / glowR;
+		QuadBatch batch = new QuadBatch(256);
+		float[] topX = new float[nu], botX = new float[nu];
+		int[] topC = new int[nu], botC = new int[nu];
+		float prevY = Float.NaN;
+		for (int j = 0; j < ny; j++) {
+			float yb = ys[j];
+			if (j > 0 && yb - prevY < 0.2F) {
+				continue;
+			}
+			// Shade this row of vertices
+			float xl = sx0, xr = sx1;
+			float cornerD = yb < sy0 + rr ? (sy0 + rr - yb) : (yb > sy1 - rr ? (yb - (sy1 - rr)) : 0.0F);
+			if (cornerD > 0.0F) {
+				float off = rr - (float) Math.sqrt(Math.max(0.0F, rr * rr - cornerD * cornerD));
+				xl += off;
+				xr -= off;
+			}
+			for (int i = 0; i < nu; i++) {
+				float vx = xl + (xr - xl) * us[i];
+				float t = (float) Math.hypot(vx - mx, yb - my) * invR;
+				float a = 0.0F;
+				if (t < 1.0F) {
+					float qx = Math.abs(vx - cxr) - (hx - rr);
+					float qy = Math.abs(yb - cyr) - (hy - rr);
+					float sdf = (float) Math.hypot(Math.max(qx, 0.0F), Math.max(qy, 0.0F)) + Math.min(Math.max(qx, qy), 0.0F) - rr;
+					float edge = Math.max(0.0F, Math.min(1.0F, -sdf / fade));
+					float fall = 1.0F - t;
+					a = peakAlpha * fall * fall * (3.0F - 2.0F * fall) * edge * edge * (3.0F - 2.0F * edge);
+				}
+				botX[i] = vx;
+				botC[i] = (Math.max(0, Math.min(255, Math.round(a))) << 24) | 0xFFFFFF;
+			}
+			if (j > 0 && yb > gy0 && prevY < gy1) {
+				for (int i = 0; i + 1 < nu; i++) {
+					if (((topC[i] | topC[i + 1] | botC[i] | botC[i + 1]) >>> 24) == 0) {
+						continue;
+					}
+					batch.quad(topX[i], prevY, topC[i], botX[i], yb, botC[i], botX[i + 1], yb, botC[i + 1], topX[i + 1], prevY, topC[i + 1]);
+				}
+			}
+			float[] sx = topX; topX = botX; botX = sx;
+			int[] sc = topC; topC = botC; botC = sc;
+			prevY = yb;
+		}
 		batch.submit(graphics);
-		popScissor(graphics);
 	}
 
 	public static void fillGradientHorizontal(GuiGraphicsExtractor graphics, float x, float y, float width, float height, int leftColor, int rightColor) {
@@ -1079,9 +1179,24 @@ public final class Render2D {
 	}
 
 	/**
-	 * Renders the Magnetic Black Hole logo (gravitational lensing glow, event horizon core,
-	 * bright photon ring, rear lensed arc, and tilted foreground accretion disk).
+	 * Renders the minimalist Magnetic logo: a dark event-horizon core with a crisp ring, threaded by a
+	 * tilted orbit whose back half sits behind the ring and front half crosses over it.
 	 */
+	/** Stroked elliptical arc (screen angles in degrees, 0° = +x, 90° = down) for the logo mark. */
+	private static void logoArc(QuadBatch batch, float cx, float cy, float rx, float ry, float fromDeg, float toDeg,
+								float halfWidth, float aa, int color, int segs) {
+		float[] xs = new float[segs];
+		float[] ys = new float[segs];
+		int[] cols = new int[segs];
+		for (int i = 0; i < segs; i++) {
+			double th = Math.toRadians(fromDeg + (toDeg - fromDeg) * i / (segs - 1));
+			xs[i] = cx + (float) Math.cos(th) * rx;
+			ys[i] = cy + (float) Math.sin(th) * ry;
+			cols[i] = color;
+		}
+		addRibbon(batch, xs, ys, cols, segs, halfWidth, aa);
+	}
+
 	public static void drawBlackHoleLogo(GuiGraphicsExtractor graphics, float cx, float cy, float radius, int accentColor, float alpha) {
 		if (radius <= 1.0F || alpha <= 0.01F) {
 			return;
@@ -1109,62 +1224,29 @@ public final class Render2D {
 			return;
 		}
 
-		QuadBatch batch = new QuadBatch(280);
-		int outerGlow = multiplyAlpha(lerpColor(accentColor, 0xFFFFFFFF, 0.25F), alpha * 0.22F);
-		int midGlow = multiplyAlpha(lerpColor(accentColor, 0xFFFFFFFF, 0.45F), alpha * 0.52F);
-		int photonInner = multiplyAlpha(lerpColor(0xFFFFFFFF, accentColor, 0.30F), alpha * 0.92F);
-		int photonOuter = multiplyAlpha(accentColor, alpha * 0.14F);
-		int coreCol = multiplyAlpha(0xFF040508, alpha);
-		int rimCol = multiplyAlpha(0x90FFFFFF, alpha);
+		QuadBatch batch = new QuadBatch(260);
+		// Magnetic black-hole mark (same 128-unit geometry as launcher magnetic-logo.svg / app icons):
+		// edge-on accretion disk, lensed light arcs above & below, photon ring and the event horizon.
+		float u = radius * 0.0205F; // 1 logo unit; full mark is ~124 units wide (≈ 2.5 × radius)
+		int ink = multiplyAlpha(lerpColor(0xFFF4F4F5, accentColor, 0.18F), alpha);
+		int coreCol = multiplyAlpha(0xFF050507, alpha);
+		float aa = Math.max(0.45F, u * 0.9F);
 
-		// Soft outer gravitational lensing aura
-		addDisc(batch, cx, cy, radius * 1.18F, outerGlow, 0x00000000, 30);
-		// Rear upper lensed light arc (gravitational bending over top of event horizon)
-		float tilt = -0.34F;
-		float cosT = (float) Math.cos(tilt);
-		float sinT = (float) Math.sin(tilt);
-		int rearSegs = 20;
-		float[] rxs = new float[rearSegs];
-		float[] rys = new float[rearSegs];
-		int[] rcols = new int[rearSegs];
-		for (int i = 0; i < rearSegs; i++) {
-			float t = (float) i / (rearSegs - 1);
-			float ang = (float) (Math.PI * (0.08 + 0.84 * t));
-			float lx = (float) -Math.cos(ang) * radius * 0.82F;
-			float ly = (float) -Math.sin(ang) * radius * 0.64F;
-			rxs[i] = cx + (lx * cosT - ly * sinT);
-			rys[i] = cy + (lx * sinT + ly * cosT);
-			float fade = (float) Math.sin(t * Math.PI);
-			rcols[i] = multiplyAlpha(lerpColor(accentColor, 0xFFFFFFFF, 0.55F * fade), alpha * (0.18F + 0.65F * fade));
-		}
-		addRibbon(batch, rxs, rys, rcols, rearSegs, Math.max(0.85F, radius * 0.085F), Math.max(0.5F, radius * 0.04F));
-
-		// Photon ring halo around the horizon
-		addEllipseRing(batch, cx, cy, radius * 0.52F, radius * 0.82F, 1.0F, 1.0F, 0.0F, midGlow, photonOuter, 32);
-		// Deep obsidian event horizon core
-		addDisc(batch, cx, cy, radius * 0.51F, coreCol, coreCol, 28);
-		// Sharp inner photon ring
-		addEllipseRing(batch, cx, cy, radius * 0.49F, radius * 0.56F, 1.0F, 1.0F, 0.0F, photonInner, rimCol, 28);
-
-		// Multi-layered tilted foreground accretion disk (outer plasma + bright core filament)
-		int segs = 24;
-		float[] xs = new float[segs];
-		float[] ys = new float[segs];
-		int[] colsOuter = new int[segs];
-		int[] colsCore = new int[segs];
-		for (int i = 0; i < segs; i++) {
-			float t = (float) i / (segs - 1);
-			float ang = (float) (Math.PI * (0.02 + 0.96 * t));
-			float lx = (float) -Math.cos(ang) * radius * 1.24F;
-			float ly = (float) Math.sin(ang) * radius * 0.34F;
-			xs[i] = cx + (lx * cosT - ly * sinT);
-			ys[i] = cy + (lx * sinT + ly * cosT);
-			float fade = (float) Math.sin(t * Math.PI);
-			colsOuter[i] = multiplyAlpha(accentColor, alpha * (0.22F + 0.55F * fade));
-			colsCore[i] = multiplyAlpha(lerpColor(accentColor, 0xFFFFFFFF, 0.65F + 0.35F * fade), alpha * (0.35F + 0.65F * fade));
-		}
-		addRibbon(batch, xs, ys, colsOuter, segs, Math.max(1.2F, radius * 0.14F), Math.max(0.7F, radius * 0.07F));
-		addRibbon(batch, xs, ys, colsCore, segs, Math.max(0.75F, radius * 0.065F), Math.max(0.45F, radius * 0.035F));
+		// Faint aura keeps the dark core legible on any background
+		addDisc(batch, cx, cy, 52.0F * u, multiplyAlpha(accentColor, alpha * 0.13F), 0x00000000, 32);
+		// Back half of the disk (behind the hole)
+		logoArc(batch, cx, cy, 60.0F * u, 5.5F * u, 180.0F, 360.0F, 2.0F * u, aa, multiplyAlpha(ink, 0.45F), 28);
+		// Lensed light: bright arc over the top, thinner dimmer arc underneath
+		logoArc(batch, cx, cy, 41.0F * u, 41.0F * u, 194.0F, 346.0F, 3.5F * u, aa, ink, 30);
+		logoArc(batch, cx, cy, 38.5F * u, 38.5F * u, 24.0F, 156.0F, 1.5F * u, aa, multiplyAlpha(ink, 0.7F), 26);
+		// Photon ring + event horizon
+		int inkClear = ink & 0x00FFFFFF;
+		addEllipseRing(batch, cx, cy, 30.0F * u, 33.0F * u, 1.0F, 1.0F, 0.0F, ink, ink, 40);
+		addEllipseRing(batch, cx, cy, 33.0F * u, 33.0F * u + aa, 1.0F, 1.0F, 0.0F, ink, inkClear, 40);
+		addDisc(batch, cx, cy, 30.0F * u, coreCol, coreCol, 40);
+		// Front half of the disk: dark knockout where it crosses the ring, then the bright arc
+		logoArc(batch, cx, cy, 60.0F * u, 5.5F * u, 33.0F, 147.0F, 5.0F * u, aa * 0.5F, coreCol, 18);
+		logoArc(batch, cx, cy, 60.0F * u, 5.5F * u, 0.0F, 180.0F, 2.0F * u, aa, ink, 28);
 
 		BlackHoleCache cached = new BlackHoleCache();
 		cached.cx = cx;

@@ -41,6 +41,7 @@ public class ExampleModClient implements ClientModInitializer {
 		WorldVisualRenderer.register();
 		com.example.client.modules.visual.SpiritWispsRenderer.register();
 		com.example.client.modules.visual.DeathCloneManager.register();
+		com.example.client.modules.visual.ArrowTrailRenderer.register();
 		PanoramaManager.ensureDefaultFolders();
 		CustomMusicManager.ensureInitialized();
 		SystemTelemetry.ensureStarted();

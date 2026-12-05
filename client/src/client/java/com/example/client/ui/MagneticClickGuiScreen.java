@@ -15,21 +15,30 @@ import net.minecraft.client.input.CharacterEvent;
 import net.minecraft.client.input.KeyEvent;
 import net.minecraft.client.input.MouseButtonEvent;
 import net.minecraft.network.chat.Component;
+import net.minecraft.resources.Identifier;
 import net.minecraft.util.Mth;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.EnumMap;
+import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 
 /**
- * In-game Magnetic Client ClickGUI (Right Shift) in Obsidian Minimalist style:
- * - Dark #0F1117 frosted shell + #161922 cards, 1px borders, Dual-Kawase real-time blur
- * - 180 ms Hyprland MotionEngine animations
- * - Spacious scrollable list of all 53 modules + full-height scrollable Gear Configurator
+ * In-game Magnetic Client ClickGUI (Right Shift) in Obsidian Minimalist style, laid out as 7 zones:
+ * <pre>
+ *  [Back]              [breadcrumb ............ Search]
+ *  [Subcategories]     [Modules                       ]
+ *  [Magnetic Settings] [HUD] [Categories              ]
+ * </pre>
+ * Frosted glass panels with Dual-Kawase blur, 180 ms MotionEngine animations (gliding selection pills,
+ * toggle springs, momentum scrolling), PNG icons ({@link MagneticIcons}) and text that is scaled-to-fit
+ * and ellipsized so it never leaves its bounds.
  */
 public class MagneticClickGuiScreen extends Screen {
 	public enum Tab {
@@ -51,29 +60,114 @@ public class MagneticClickGuiScreen extends Screen {
 		}
 	}
 
-	public enum ModSubCategory {
-		ALL("All", "Wszystkie", null),
-		HUD("HUD", "HUD", MagneticModules.Category.HUD),
-		VISUAL("Visual", "Wizualne", MagneticModules.Category.VISUAL),
-		PVP("PvP", "PvP", MagneticModules.Category.PVP),
-		QOL("QoL", "QoL", MagneticModules.Category.QOL);
+	/** Primary module categories shown in the bottom-right Categories bar. */
+	public enum MainCategory {
+		ALL("All", "Wszystkie", MagneticIcons.CAT_ALL, null),
+		HUD("HUD", "HUD", MagneticIcons.CAT_HUD, MagneticModules.Category.HUD),
+		VISUAL("Visual", "Wizualne", MagneticIcons.CAT_VISUAL, MagneticModules.Category.VISUAL),
+		PVP("PvP", "PvP", MagneticIcons.CAT_PVP, MagneticModules.Category.PVP),
+		QOL("QoL", "QoL", MagneticIcons.CAT_QOL, MagneticModules.Category.QOL),
+		COSMETICS("Cosmetics", "Kosmetyki", MagneticIcons.CAT_COSMETICS, null);
 
 		private final String enLabel;
 		private final String plLabel;
+		public final Identifier icon;
 		public final MagneticModules.Category category;
 
-		ModSubCategory(String enLabel, String plLabel, MagneticModules.Category category) {
+		MainCategory(String enLabel, String plLabel, Identifier icon, MagneticModules.Category category) {
 			this.enLabel = enLabel;
 			this.plLabel = plLabel;
+			this.icon = icon;
 			this.category = category;
 		}
 
 		public String label() {
 			return MagneticI18n.tr(this.enLabel, this.plLabel);
 		}
+
+		public boolean contains(MagneticModules.ModuleId id) {
+			return this == ALL || (this.category != null && id.category == this.category);
+		}
+	}
+
+	/** Subcategory of a {@link MainCategory}, listed in the left Subcategories panel. */
+	private record SubCategory(String enLabel, String plLabel, Predicate<MagneticModules.ModuleId> filter) {
+		String label() {
+			return MagneticI18n.tr(this.enLabel, this.plLabel);
+		}
+
+		static SubCategory of(String en, String pl, MagneticModules.ModuleId... ids) {
+			EnumSet<MagneticModules.ModuleId> set = EnumSet.noneOf(MagneticModules.ModuleId.class);
+			set.addAll(Arrays.asList(ids));
+			return new SubCategory(en, pl, set::contains);
+		}
+	}
+
+	private static final Map<MainCategory, List<SubCategory>> SUBCATEGORIES = new EnumMap<>(MainCategory.class);
+
+	static {
+		SubCategory all = new SubCategory("All", "Wszystkie", id -> true);
+		SUBCATEGORIES.put(MainCategory.ALL, List.of(
+			all,
+			new SubCategory("Enabled", "Włączone", MagneticModules::isEnabled),
+			new SubCategory("Disabled", "Wyłączone", id -> !MagneticModules.isEnabled(id)),
+			new SubCategory("HUD Widgets", "Widgety HUD", id -> id.hasHudWidget)));
+		SUBCATEGORIES.put(MainCategory.HUD, List.of(
+			all,
+			SubCategory.of("Combat", "Walka",
+				MagneticModules.ModuleId.ARMOR_STATUS, MagneticModules.ModuleId.POTION_EFFECTS, MagneticModules.ModuleId.COMBO_COUNTER,
+				MagneticModules.ModuleId.CPS, MagneticModules.ModuleId.KEYSTROKES, MagneticModules.ModuleId.MOUSE_STROKES,
+				MagneticModules.ModuleId.SATURATION_HUD),
+			SubCategory.of("World", "Świat",
+				MagneticModules.ModuleId.POSITION_HUD, MagneticModules.ModuleId.BIOME_HUD, MagneticModules.ModuleId.BLOCK_ABOVE,
+				MagneticModules.ModuleId.DIRECTION_HUD, MagneticModules.ModuleId.FACING_HUD, MagneticModules.ModuleId.DAY_COUNTER,
+				MagneticModules.ModuleId.ENTITY_COUNTER, MagneticModules.ModuleId.TNT_COUNTDOWN, MagneticModules.ModuleId.WEATHER_HUD,
+				MagneticModules.ModuleId.SPEEDOMETER),
+			SubCategory.of("Player", "Gracz",
+				MagneticModules.ModuleId.PLAYER_HEAD, MagneticModules.ModuleId.PLAYER_SKIN_PREVIEW),
+			SubCategory.of("Info & Media", "Info i media",
+				MagneticModules.ModuleId.SYSTEM_WIDGETS, MagneticModules.ModuleId.MEDIA_PLAYER, MagneticModules.ModuleId.CLOCK,
+				MagneticModules.ModuleId.SERVER_ADDRESS, MagneticModules.ModuleId.SCREENSHOT_PREVIEW),
+			SubCategory.of("Overlays & Custom", "Nakładki i własne",
+				MagneticModules.ModuleId.CUSTOM_IMAGE, MagneticModules.ModuleId.CUSTOM_TEXT, MagneticModules.ModuleId.BOSS_BAR,
+				MagneticModules.ModuleId.SCOREBOARD_HUD)));
+		SUBCATEGORIES.put(MainCategory.VISUAL, List.of(
+			all,
+			SubCategory.of("World", "Świat",
+				MagneticModules.ModuleId.WAYPOINTS, MagneticModules.ModuleId.LOOT_BEAMS, MagneticModules.ModuleId.HITBOXES,
+				MagneticModules.ModuleId.BLOCK_HIGHLIGHT, MagneticModules.ModuleId.DYNAMIC_LIGHTS, MagneticModules.ModuleId.ITEM_PHYSICS,
+				MagneticModules.ModuleId.NAMETAGS, MagneticModules.ModuleId.TIME_WEATHER_CHANGER),
+			SubCategory.of("Effects & Animations", "Efekty i animacje",
+				MagneticModules.ModuleId.KILL_EFFECTS, MagneticModules.ModuleId.ARROW_TRAILS, MagneticModules.ModuleId.SPIRIT_WISPS,
+				MagneticModules.ModuleId.HAND_GLOW, MagneticModules.ModuleId.PARTICLES, MagneticModules.ModuleId.SMOOTH_VISUALS),
+			SubCategory.of("Screen", "Ekran",
+				MagneticModules.ModuleId.OVERLAYS, MagneticModules.ModuleId.FULLBRIGHT, MagneticModules.ModuleId.COLOR_SATURATION,
+				MagneticModules.ModuleId.MODERN_HOTBAR_INV)));
+		SUBCATEGORIES.put(MainCategory.PVP, List.of(
+			all,
+			SubCategory.of("Combat", "Walka",
+				MagneticModules.ModuleId.CUSTOM_CROSSHAIR, MagneticModules.ModuleId.DAMAGE_TINT, MagneticModules.ModuleId.SHIELD_STATUS),
+			SubCategory.of("Camera", "Kamera",
+				MagneticModules.ModuleId.FREELOOK, MagneticModules.ModuleId.ZOOM, MagneticModules.ModuleId.FOV_CHANGER)));
+		SUBCATEGORIES.put(MainCategory.QOL, List.of(
+			all,
+			SubCategory.of("Gameplay", "Rozgrywka",
+				MagneticModules.ModuleId.TOGGLE_SPRINT, MagneticModules.ModuleId.STATUS_EFFECT_BARS, MagneticModules.ModuleId.CONFIRM_DISCONNECT),
+			SubCategory.of("Chat", "Czat",
+				MagneticModules.ModuleId.CHAT_VISUALS, MagneticModules.ModuleId.AUTOTEXT),
+			SubCategory.of("Audio", "Dźwięk",
+				MagneticModules.ModuleId.CUSTOM_MUSIC)));
+		SUBCATEGORIES.put(MainCategory.COSMETICS, List.of(all));
+	}
+
+	private static List<SubCategory> subsFor(MainCategory cat) {
+		return SUBCATEGORIES.getOrDefault(cat, List.of());
 	}
 
 	private record ClickZone(float x, float y, float w, float h, Runnable action) {
+	}
+
+	private record Tooltip(String text, float anchorX, float anchorY, float anchorW) {
 	}
 
 	private static final int OBSIDIAN_SHELL = MagneticTheme.GLASS_TINT;
@@ -99,7 +193,11 @@ public class MagneticClickGuiScreen extends Screen {
 	private final CosmeticsOverlay cosmeticsOverlay = new CosmeticsOverlay();
 
 	private Tab activeTab = Tab.MODS;
-	private ModSubCategory activeSub = ModSubCategory.ALL;
+	/** Remembered across openings so the GUI reopens where the user left it. */
+	private static MainCategory activeCategory = MainCategory.ALL;
+	private static int activeSubIndex = 0;
+	private final MotionEngine.DockPillTrack categoryPill = new MotionEngine.DockPillTrack();
+	private Tooltip pendingTooltip = null;
 	private MagneticModules.ModuleId configModule = null;
 	private boolean closing = false;
 	private net.minecraft.client.gui.screens.@org.jspecify.annotations.Nullable Screen returnScreen = null;
@@ -176,6 +274,7 @@ public class MagneticClickGuiScreen extends Screen {
 		this.openAnim.setTarget(1.0F);
 		this.hudEditorCollapseAnim.snap(this.activeTab == Tab.HUD_EDITOR ? 0.0F : 1.0F);
 		this.sidebarPill.reset();
+		this.categoryPill.reset();
 		this.scroller.reset();
 		for (MagneticModules.ModuleId id : MagneticModules.ModuleId.values()) {
 			this.toggleMotions.put(id, new MotionEngine.ToggleMotion(MagneticModules.isEnabled(id)));
@@ -287,8 +386,8 @@ public class MagneticClickGuiScreen extends Screen {
 
 		float combined = morph * collapseT;
 		boolean compact = this.height < 410 || this.width < 680;
-		this.panelW = Math.min(this.width - (compact ? 20.0F : 40.0F), 790.0F);
-		this.panelH = Math.min(this.height - (compact ? 20.0F : 40.0F), 490.0F);
+		this.panelW = Math.min(this.width - (compact ? 16.0F : 40.0F), 820.0F);
+		this.panelH = Math.min(this.height - (compact ? 16.0F : 40.0F), 500.0F);
 		this.panelX = (this.width - this.panelW) * 0.5F;
 		this.panelY = (this.height - this.panelH) * 0.5F;
 
@@ -301,233 +400,451 @@ public class MagneticClickGuiScreen extends Screen {
 		graphics.pose().scale(panelScale, panelScale);
 		graphics.pose().translate(-panelCx, -panelCy);
 
-		// ── Exact Main-Menu / Singleplayer / Multiplayer Floating Frosted Glass Layout ──
-		float railW = compact ? 124.0F : 138.0F;
-		float gap = 8.0F;
-		float topH = 44.0F;
+		// ── 7-zone layout ──
+		//  [Back]          [breadcrumb ............ Search]
+		//  [Subcategories] [Modules                       ]
+		//  [Magnetic Set.] [HUD] [Categories              ]
+		this.pendingTooltip = null;
+		float gap = compact ? 6.0F : 8.0F;
+		float railW = Mth.clamp(this.panelW * 0.2F, 112.0F, 150.0F);
+		float topH = compact ? 28.0F : 32.0F;
+		float bottomH = compact ? 30.0F : 34.0F;
 		float mainX = this.panelX + railW + gap;
-		float mainW = Math.max(240.0F, this.panelW - railW - gap);
+		float mainW = Math.max(200.0F, this.panelW - railW - gap);
 		float bodyY = this.panelY + topH + gap;
-		float bodyH = Math.max(140.0F, this.panelH - topH - gap);
+		float bodyH = Math.max(110.0F, this.panelH - topH - bottomH - gap * 2.0F);
+		float bottomY = bodyY + bodyH + gap;
+		boolean cosmetics = this.activeTab == Tab.COSMETICS;
 
-		// ── Top-Left Floating Brand Card (44px, radius 9px — matches Singleplayer/Multiplayer top bar) ──
-		Render2D.drawFrostedGlassPanel(graphics, this.panelX, this.panelY, railW, topH, 9.0F,
-			MagneticTheme.GLASS_TINT, MagneticTheme.GLASS_BORDER);
-		Render2D.drawBlackHoleLogo(graphics, this.panelX + 19.0F, this.panelY + 22.0F, 8.2F, accent, 1.0F);
-		bold.drawString(graphics, "MAGNETIC", this.panelX + 33.0F, this.panelY + 11.5F, 10.0F, MagneticTheme.TEXT_PRIMARY);
-		regular.drawString(graphics, MagneticModules.ModuleId.values().length + MagneticI18n.tr(" modules", " modułów"), this.panelX + 33.0F, this.panelY + 25.0F,
-			7.2F, MagneticTheme.TEXT_SECONDARY);
-
-		// ── Left Vertical Category Filter Card + Detached Glass Action Buttons (Singleplayer style) ──
-		ModSubCategory[] subs = ModSubCategory.values();
-		Tab[] tools = {Tab.HUD_EDITOR, Tab.COSMETICS, Tab.SETTINGS};
-		float toolBtnH = 26.0F;
-		float toolGap = 5.0F;
-		float toolsTotalH = (tools.length + 1) * toolBtnH + tools.length * toolGap;
-		float filterCardH = Math.max(110.0F, bodyH - toolsTotalH - gap);
-
-		Render2D.drawFrostedGlassPanel(graphics, this.panelX, bodyY, railW, filterCardH, 12.0F,
-			MagneticTheme.GLASS_TINT, MagneticTheme.GLASS_BORDER);
-
-		float navY = bodyY + 8.0F;
-		float navH = Math.min(26.0F, (filterCardH - 16.0F - (subs.length - 1) * 4.0F) / subs.length);
-		float navGap = 4.0F;
-		if (this.activeTab == Tab.MODS) {
-			float actY = navY + this.activeSub.ordinal() * (navH + navGap);
-			this.sidebarPill.setTarget(this.panelX + 7.0F, actY, railW - 14.0F, navH);
-			float px = this.sidebarPill.x();
-			float py = this.sidebarPill.y();
-			float pw = this.sidebarPill.w();
-			float ph = this.sidebarPill.h();
-			Render2D.drawRoundedPanel(graphics, px, py, pw, ph, 7.0F,
-				MagneticTheme.withAlpha(accent, 46), MagneticTheme.withAlpha(accent, 155));
-			float indW = Math.max(14.0F, pw * 0.45F);
-			Render2D.drawRoundedRect(graphics, px + (pw - indW) * 0.5F, py + ph - 2.5F, indW, 2.0F, 1.0F, accent);
-		}
-
-		for (int i = 0; i < subs.length; i++) {
-			ModSubCategory sub = subs[i];
-			float by = navY + i * (navH + navGap);
-			boolean act = this.activeTab == Tab.MODS && this.activeSub == sub;
-			boolean hov = hit(mouseX, mouseY, this.panelX + 7.0F, by, railW - 14.0F, navH);
-			if (!act && hov) {
-				Render2D.drawRoundedRect(graphics, this.panelX + 7.0F, by, railW - 14.0F, navH, 7.0F, 0x1EFFFFFF);
-			}
-			Render2D.drawCursorRevealGlow(graphics, this.panelX + 7.0F, by, railW - 14.0F, navH, 7.0F, mouseX, mouseY, hov ? 0.9F : 0.35F);
-			String countStr = String.valueOf(countModules(sub));
-			SmoothFontRenderer f = act ? bold : regular;
-			f.drawString(graphics, sub.label(), this.panelX + 14.0F, by + (navH - 8.5F) * 0.5F, 8.5F,
-				act ? MagneticTheme.TEXT_PRIMARY : (hov ? MagneticTheme.TEXT_PRIMARY : MagneticTheme.TEXT_SECONDARY));
-			regular.drawString(graphics, countStr, this.panelX + railW - 14.0F - regular.getWidth(countStr, 7.2F),
-				by + (navH - 7.2F) * 0.5F, 7.2F, act ? accent : MagneticTheme.TEXT_MUTED);
-			this.clickZones.add(new ClickZone(this.panelX + 7.0F, by, railW - 14.0F, navH, () -> {
-				closeConfigView();
-				selectTab(Tab.MODS);
-				if (this.activeSub != sub) {
-					this.activeSub = sub;
-					this.scroller.reset();
-				}
-			}));
-		}
-
-		// Detached frosted glass action buttons under filters (like Stwórz/Usuń/Edytuj/Graj)
-		float toolStartY = bodyY + filterCardH + gap;
-		for (int i = 0; i < tools.length; i++) {
-			Tab tool = tools[i];
-			float ty = toolStartY + i * (toolBtnH + toolGap);
-			boolean act = this.activeTab == tool;
-			boolean hov = hit(mouseX, mouseY, this.panelX, ty, railW, toolBtnH);
-			int fill = act ? MagneticTheme.withAlpha(accent, 46) : (hov ? 0xAA161820 : 0x860D0E14);
-			int border = act ? MagneticTheme.withAlpha(accent, 165) : (hov ? 0x30FFFFFF : 0x18FFFFFF);
-			Render2D.drawFrostedGlassPanel(graphics, this.panelX, ty, railW, toolBtnH, 7.0F, fill, border);
-			SmoothFontRenderer tf = act ? bold : regular;
-			float tw = tf.getWidth(tool.label(), 8.6F);
-			tf.drawString(graphics, tool.label(), this.panelX + (railW - tw) * 0.5F, ty + (toolBtnH - 8.6F) * 0.5F, 8.6F,
-				act ? MagneticTheme.TEXT_PRIMARY : (hov ? MagneticTheme.TEXT_PRIMARY : MagneticTheme.TEXT_SECONDARY));
-			this.clickZones.add(new ClickZone(this.panelX, ty, railW, toolBtnH, () -> selectTab(tool)));
-		}
-
-		float closeY = toolStartY + tools.length * (toolBtnH + toolGap);
-		boolean hovClose = hit(mouseX, mouseY, this.panelX, closeY, railW, toolBtnH);
-		Render2D.drawFrostedGlassPanel(graphics, this.panelX, closeY, railW, toolBtnH, 7.0F,
-			hovClose ? 0x38EF4444 : 0x860D0E14, hovClose ? 0xAAEF4444 : 0x18FFFFFF);
-		String closeLbl = MagneticI18n.tr("Close (Esc)", "Zamknij (Esc)");
-		float clw = regular.getWidth(closeLbl, 8.4F);
-		regular.drawString(graphics, closeLbl, this.panelX + (railW - clw) * 0.5F, closeY + (toolBtnH - 8.4F) * 0.5F, 8.4F,
-			hovClose ? 0xFFFCA5A5 : MagneticTheme.TEXT_SECONDARY);
-		this.clickZones.add(new ClickZone(this.panelX, closeY, railW, toolBtnH, this::onClose));
-
-		// ── Top Split Header Cards Above Main Content Card (Multiplayer/Singleplayer style) ──
 		List<MagneticModules.ModuleId> filtered = this.activeTab == Tab.MODS && this.configModule == null
 			? collectFilteredModules()
 			: List.of();
 
-		float hdr1W = (mainW - gap) * 0.58F;
-		float hdr2W = mainW - gap - hdr1W;
-		float hdr2X = mainX + hdr1W + gap;
-		Render2D.drawFrostedGlassPanel(graphics, mainX, this.panelY, hdr1W, topH, 9.0F,
-			MagneticTheme.GLASS_TINT, MagneticTheme.GLASS_BORDER);
-		Render2D.drawFrostedGlassPanel(graphics, hdr2X, this.panelY, hdr2W, topH, 9.0F,
-			MagneticTheme.GLASS_TINT, MagneticTheme.GLASS_BORDER);
+		renderBackButton(graphics, regular, bold, mouseX, mouseY, this.panelX, this.panelY, railW, topH, accent);
+		renderTopBar(graphics, regular, bold, mouseX, mouseY, mainX, this.panelY, mainW, topH, filtered.size(), accent);
 
-		if (this.activeTab == Tab.MODS && this.configModule != null) {
-			float backW = 66.0F;
-			boolean hovBack = hit(mouseX, mouseY, mainX + 8.0F, this.panelY + 9.0F, backW, 26.0F);
-			Render2D.drawRoundedPanel(graphics, mainX + 8.0F, this.panelY + 9.0F, backW, 26.0F, 6.0F,
-				hovBack ? MagneticTheme.ITEM_BG_HOVER : MagneticTheme.ITEM_BG,
-				hovBack ? MagneticTheme.withAlpha(accent, 180) : MagneticTheme.GLASS_BORDER);
-			bold.drawString(graphics, MagneticI18n.tr("< Back", "< Wróć"), mainX + 20.0F, this.panelY + 17.5F, 8.2F, MagneticTheme.TEXT_PRIMARY);
-			this.clickZones.add(new ClickZone(mainX + 8.0F, this.panelY + 9.0F, backW, 26.0F, this::closeConfigView));
-
-			float tx = mainX + 82.0F;
-			float maxTw = hdr1W - 92.0F;
-			bold.drawString(graphics, clip(bold, this.configModule.displayName(), 10.5F, maxTw), tx, this.panelY + 10.0F, 10.5F, MagneticTheme.TEXT_PRIMARY);
-			regular.drawString(graphics, clip(regular, this.configModule.description(), 7.5F, maxTw), tx, this.panelY + 26.0F, 7.5F, MagneticTheme.TEXT_SECONDARY);
-
-			regular.drawString(graphics, MagneticI18n.tr("Module Configurator", "Konfigurator modułu"), hdr2X + 12.0F, this.panelY + 10.5F, 8.5F, MagneticTheme.TEXT_PRIMARY);
-			regular.drawString(graphics, MagneticI18n.tr("Click an option or drag a slider", "Kliknij opcję lub przeciągnij suwak"), hdr2X + 12.0F, this.panelY + 25.0F, 7.2F, MagneticTheme.TEXT_SECONDARY);
-		} else if (this.activeTab == Tab.COSMETICS) {
-			bold.drawString(graphics, MagneticI18n.tr("3D Cosmetics", "Kosmetyki 3D"), mainX + 12.0F, this.panelY + 10.0F, 11.0F, MagneticTheme.TEXT_PRIMARY);
-			regular.drawString(graphics, MagneticI18n.tr("Capes, wings and hats synced with launcher", "Peleryny, skrzydła i czapki połączone z launcherem"), mainX + 12.0F, this.panelY + 26.0F, 7.5F, MagneticTheme.TEXT_SECONDARY);
-			regular.drawString(graphics, "Cosmetica • Magnetic", hdr2X + 12.0F, this.panelY + 17.5F, 8.5F, MagneticTheme.TEXT_SECONDARY);
-		} else {
-			bold.drawString(graphics, MagneticI18n.tr("Modules — ", "Moduły — ") + this.activeSub.label(), mainX + 12.0F, this.panelY + 10.0F, 11.0F, MagneticTheme.TEXT_PRIMARY);
-			regular.drawString(graphics, MagneticI18n.tr("Showing: ", "Pokazano: ") + filtered.size() + " / " + MagneticModules.ModuleId.values().length + MagneticI18n.tr(" modules", " modułów"),
-				mainX + 12.0F, this.panelY + 26.0F, 7.6F, MagneticTheme.TEXT_SECONDARY);
-
-			float sw = hdr2W - 18.0F;
-			float sx = hdr2X + 9.0F;
-			float sy = this.panelY + 10.0F;
-			Render2D.drawRoundedPanel(graphics, sx, sy, sw, 24.0F, 6.0F, 0x7A09090B,
-				this.searchFocused ? MagneticTheme.withAlpha(accent, 185) : MagneticTheme.GLASS_BORDER);
-			this.searchField.render(graphics, regular, sx + 8.0F, sy + 7.5F, sw - 16.0F, 8.2F,
-				MagneticTheme.TEXT_PRIMARY, MagneticTheme.TEXT_MUTED, accent, MagneticI18n.tr("Search modules...", "Szukaj modułów..."), this.searchFocused);
-			this.clickZones.add(new ClickZone(sx, sy, sw, 24.0F, () -> {
-				this.searchFocused = true;
-				this.searchField.setFocused(true);
-			}));
-		}
-
-		// ── Main Content Frosted Glass Card (14px radius — matches Singleplayer/Multiplayer main list card) ──
-		Render2D.drawFrostedGlassPanel(graphics, mainX, bodyY, mainW, bodyH, 14.0F,
-			MagneticTheme.GLASS_TINT, MagneticTheme.GLASS_BORDER);
-
-		this.viewX = mainX + 12.0F;
-		this.viewY = bodyY + 12.0F;
-		this.viewW = mainW - 24.0F;
-		this.viewH = bodyH - 24.0F;
-
-		if (this.activeTab == Tab.MODS && this.configModule != null) {
-			float scrollY = this.configScroller.update(dt);
-			Render2D.pushScissor(graphics, this.viewX, this.viewY, this.viewW, this.viewH);
-			renderModuleConfigView(graphics, regular, bold, mouseX, mouseY, scrollY, accent);
-			Render2D.popScissor(graphics);
-		} else if (this.activeTab == Tab.MODS) {
-			float scrollY = this.scroller.update(dt);
-			Render2D.pushScissor(graphics, this.viewX, this.viewY, this.viewW, this.viewH);
-			renderModsGrid(graphics, regular, bold, mouseX, mouseY, scrollY, filtered, accent);
-			Render2D.popScissor(graphics);
-		} else if (this.activeTab == Tab.COSMETICS) {
+		if (cosmetics) {
+			// The Cosmetics overlay brings its own category sidebar, which takes the Subcategories slot
+			this.viewX = this.panelX;
+			this.viewY = bodyY;
+			this.viewW = this.panelW;
+			this.viewH = bodyH;
 			this.cosmeticsOverlay.render(graphics, mouseX, mouseY, dt, partialTicks, combined,
-				this.viewX, this.viewY, this.viewW, this.viewH, accent);
+				this.panelX, bodyY, this.panelW, bodyH, accent);
+		} else {
+			renderSubcategoryPanel(graphics, regular, bold, mouseX, mouseY, this.panelX, bodyY, railW, bodyH, accent);
+
+			Render2D.drawFrostedGlassPanel(graphics, mainX, bodyY, mainW, bodyH, 14.0F,
+				MagneticTheme.GLASS_TINT, MagneticTheme.GLASS_BORDER);
+			float inset = compact ? 8.0F : 10.0F;
+			float headerH = 0.0F;
+			if (this.configModule != null) {
+				headerH = renderConfigPanelHeader(graphics, regular, bold, mouseX, mouseY, mainX + inset, bodyY + inset, mainW - inset * 2.0F, accent);
+			}
+			this.viewX = mainX + inset;
+			this.viewY = bodyY + inset + headerH;
+			this.viewW = mainW - inset * 2.0F;
+			this.viewH = Math.max(20.0F, bodyH - inset * 2.0F - headerH);
+
+			if (this.configModule != null) {
+				float scrollY = this.configScroller.update(dt);
+				Render2D.pushScissor(graphics, this.viewX, this.viewY, this.viewW, this.viewH);
+				renderModuleConfigView(graphics, regular, bold, mouseX, mouseY, scrollY, accent);
+				Render2D.popScissor(graphics);
+			} else {
+				float scrollY = this.scroller.update(dt);
+				Render2D.pushScissor(graphics, this.viewX, this.viewY, this.viewW, this.viewH);
+				renderModsGrid(graphics, regular, bold, mouseX, mouseY, scrollY, filtered, accent);
+				Render2D.popScissor(graphics);
+			}
 		}
+
+		renderSettingsButton(graphics, regular, bold, mouseX, mouseY, this.panelX, bottomY, railW, bottomH, accent);
+		float hudW = compact || mainW < 420.0F ? bottomH : Math.min(96.0F, 34.0F + bold.getWidth("HUD", 8.4F) + 12.0F);
+		renderHudEditorButton(graphics, bold, mouseX, mouseY, mainX, bottomY, hudW, bottomH, accent);
+		renderCategoriesBar(graphics, regular, bold, mouseX, mouseY, mainX + hudW + gap, bottomY, mainW - hudW - gap, bottomH, accent);
+
+		renderTooltip(graphics, regular, accent);
 		graphics.pose().popMatrix();
 	}
 
-	private void renderModsHeader(GuiGraphicsExtractor graphics, SmoothFontRenderer regular, SmoothFontRenderer bold,
-								  float x, float y, float w, int visibleCount, int accent) {
-		float searchW = Math.min(280.0F, w - 120.0F);
-		Render2D.drawRoundedPanel(graphics, x, y + 2.0F, searchW, 28.0F, 7.0F,
-			OBSIDIAN_CARD, this.searchFocused ? MagneticTheme.withAlpha(accent, 195) : OBSIDIAN_BORDER);
-		this.searchField.render(graphics, regular, x + 10.0F, y + 11.0F, searchW - 20.0F, 8.5F,
+	// ───────────────────────────── Layout zones ─────────────────────────────
+
+	/** Zone 1 (top-left): context-aware Back – closes the configurator / search / cosmetics, then the GUI. */
+	private void renderBackButton(GuiGraphicsExtractor graphics, SmoothFontRenderer regular, SmoothFontRenderer bold,
+								  float mouseX, float mouseY, float x, float y, float w, float h, int accent) {
+		boolean closes = isTopLevel();
+		boolean hov = hit(mouseX, mouseY, x, y, w, h);
+		int fill = hov ? (closes ? 0x38EF4444 : MagneticTheme.GLASS_TINT_HOVER) : MagneticTheme.GLASS_TINT;
+		int border = hov ? (closes ? 0xAAEF4444 : MagneticTheme.withAlpha(accent, 170)) : MagneticTheme.GLASS_BORDER;
+		Render2D.drawFrostedGlassPanel(graphics, x, y, w, h, 9.0F, fill, border);
+		Render2D.drawCursorRevealGlow(graphics, x, y, w, h, 9.0F, mouseX, mouseY, hov ? 0.9F : 0.3F);
+		float iconSize = Math.min(14.0F, h - 14.0F);
+		int fg = hov ? (closes ? 0xFFFCA5A5 : MagneticTheme.TEXT_PRIMARY) : MagneticTheme.TEXT_SECONDARY;
+		MagneticIcons.draw(graphics, closes ? MagneticIcons.CLOSE : MagneticIcons.BACK, x + 10.0F, y + (h - iconSize) * 0.5F, iconSize, fg);
+		String label = closes ? MagneticI18n.tr("Close", "Zamknij") : MagneticI18n.tr("Back", "Powrót");
+		float textX = x + 10.0F + iconSize + 7.0F;
+		float size = fitSize(bold, label, 8.8F, 7.0F, x + w - 10.0F - textX);
+		bold.drawString(graphics, clip(bold, label, size, x + w - 10.0F - textX), textX, y + (h - size) * 0.5F, size, fg);
+		String hint = "Esc";
+		float hintW = regular.getWidth(hint, 6.8F);
+		if (textX + bold.getWidth(label, size) + 8.0F + hintW < x + w - 9.0F) {
+			regular.drawString(graphics, hint, x + w - 9.0F - hintW, y + (h - 6.8F) * 0.5F, 6.8F, MagneticTheme.TEXT_MUTED);
+		}
+		this.clickZones.add(new ClickZone(x, y, w, h, this::goBack));
+	}
+
+	/** Zone 2 (top-right): breadcrumb on the left, real-time module search box on the right. */
+	private void renderTopBar(GuiGraphicsExtractor graphics, SmoothFontRenderer regular, SmoothFontRenderer bold,
+							  float mouseX, float mouseY, float x, float y, float w, float h, int shown, int accent) {
+		boolean cosmetics = this.activeTab == Tab.COSMETICS;
+		float searchW = cosmetics ? 0.0F : Mth.clamp(w * 0.42F, 130.0F, 260.0F);
+		float searchX = x + w - searchW;
+		float crumbMaxW = w - searchW - (cosmetics ? 0.0F : 12.0F) - 4.0F;
+
+		// Breadcrumb: Category › Subcategory (› Module), with a muted count line under it
+		String crumb;
+		String sub;
+		if (cosmetics) {
+			crumb = MainCategory.COSMETICS.label();
+			sub = MagneticI18n.tr("Capes, wings and hats synced with the launcher", "Peleryny, skrzydła i czapki z launchera");
+		} else if (this.configModule != null) {
+			String parent = isSearching() ? MagneticI18n.tr("Search", "Szukaj") : activeCategory.label() + "  ›  " + currentSub().label();
+			crumb = parent + "  ›  " + this.configModule.displayName();
+			sub = MagneticI18n.tr("Module configurator", "Konfigurator modułu");
+		} else if (isSearching()) {
+			crumb = MagneticI18n.tr("Search results", "Wyniki wyszukiwania");
+			sub = shown + MagneticI18n.tr(" matching modules", " pasujących modułów");
+		} else {
+			crumb = activeCategory.label() + "  ›  " + currentSub().label();
+			sub = MagneticI18n.tr("Showing ", "Pokazano ") + shown + " / " + MagneticModules.ModuleId.values().length;
+		}
+		float crumbSize = fitSize(bold, crumb, 10.5F, 8.2F, crumbMaxW);
+		bold.drawString(graphics, clip(bold, crumb, crumbSize, crumbMaxW), x + 4.0F, y + h * 0.5F - crumbSize - 0.5F, crumbSize, MagneticTheme.TEXT_PRIMARY);
+		regular.drawString(graphics, clip(regular, sub, 7.2F, crumbMaxW), x + 4.0F, y + h * 0.5F + 2.0F, 7.2F, MagneticTheme.TEXT_SECONDARY);
+
+		if (cosmetics) {
+			return;
+		}
+		boolean hov = hit(mouseX, mouseY, searchX, y, searchW, h);
+		Render2D.drawFrostedGlassPanel(graphics, searchX, y, searchW, h, 9.0F,
+			hov || this.searchFocused ? MagneticTheme.GLASS_TINT_HOVER : MagneticTheme.GLASS_TINT,
+			this.searchFocused ? MagneticTheme.withAlpha(accent, 190) : (hov ? MagneticTheme.GLASS_BORDER_BRIGHT : MagneticTheme.GLASS_BORDER));
+		float iconSize = Math.min(12.0F, h - 14.0F);
+		MagneticIcons.draw(graphics, MagneticIcons.SEARCH, searchX + 10.0F, y + (h - iconSize) * 0.5F, iconSize,
+			this.searchFocused ? accent : MagneticTheme.TEXT_MUTED);
+		boolean hasText = !this.searchField.getText().isEmpty();
+		float clearSize = 10.0F;
+		float fieldX = searchX + 10.0F + iconSize + 7.0F;
+		float fieldW = searchW - (fieldX - searchX) - (hasText ? clearSize + 16.0F : 10.0F);
+		this.searchField.render(graphics, regular, fieldX, y + (h - 8.2F) * 0.5F, fieldW, 8.2F,
 			MagneticTheme.TEXT_PRIMARY, MagneticTheme.TEXT_MUTED, accent, MagneticI18n.tr("Search modules...", "Szukaj modułów..."), this.searchFocused);
-		this.clickZones.add(new ClickZone(x, y + 2.0F, searchW, 28.0F, () -> {
+		this.clickZones.add(new ClickZone(searchX, y, searchW, h, () -> {
 			this.searchFocused = true;
 			this.searchField.setFocused(true);
 		}));
-
-		String countText = MagneticI18n.tr("Showing: ", "Pokazano: ") + visibleCount + " / " + MagneticModules.ModuleId.values().length;
-		float cw = regular.getWidth(countText, 8.2F);
-		regular.drawString(graphics, countText, x + w - cw, y + 11.5F, 8.2F, MagneticTheme.TEXT_SECONDARY);
-		Render2D.drawRoundedRect(graphics, x, y + 36.0F, w, 1.0F, 0.0F, OBSIDIAN_BORDER);
+		if (hasText) {
+			float cx = searchX + searchW - 10.0F - clearSize;
+			float cy = y + (h - clearSize) * 0.5F;
+			boolean hovClear = hit(mouseX, mouseY, cx - 4.0F, cy - 4.0F, clearSize + 8.0F, clearSize + 8.0F);
+			MagneticIcons.draw(graphics, MagneticIcons.CLOSE, cx, cy, clearSize, hovClear ? MagneticTheme.TEXT_PRIMARY : MagneticTheme.TEXT_MUTED);
+			this.clickZones.add(new ClickZone(cx - 4.0F, cy - 4.0F, clearSize + 8.0F, clearSize + 8.0F, this::clearSearch));
+		}
 	}
 
-	private void renderConfigHeader(GuiGraphicsExtractor graphics, SmoothFontRenderer regular, SmoothFontRenderer bold,
-									float x, float y, float w, int accent, float mouseX, float mouseY) {
-		float backW = 74.0F;
-		boolean hovBack = hit(mouseX, mouseY, x, y + 2.0F, backW, 28.0F);
-		Render2D.drawRoundedPanel(graphics, x, y + 2.0F, backW, 28.0F, 7.0F,
-			hovBack ? OBSIDIAN_CARD_HOVER : OBSIDIAN_CARD, hovBack ? accent : OBSIDIAN_BORDER);
-		bold.drawString(graphics, MagneticI18n.tr("< Back", "< Wróć"), x + 16.0F, y + 11.0F, 8.5F, MagneticTheme.TEXT_PRIMARY);
-		this.clickZones.add(new ClickZone(x, y + 2.0F, backW, 28.0F, this::closeConfigView));
+	/** Zone 3 (middle-left): subcategories of the active main category with a gliding selection pill. */
+	private void renderSubcategoryPanel(GuiGraphicsExtractor graphics, SmoothFontRenderer regular, SmoothFontRenderer bold,
+										float mouseX, float mouseY, float x, float y, float w, float h, int accent) {
+		Render2D.drawFrostedGlassPanel(graphics, x, y, w, h, 12.0F, MagneticTheme.GLASS_TINT, MagneticTheme.GLASS_BORDER);
+		MainCategory cat = activeCategory;
+		float pad = 7.0F;
+		float headY = y + 9.0F;
+		MagneticIcons.draw(graphics, cat.icon, x + pad + 3.0F, headY, 12.0F, accent);
+		float headMax = w - pad * 2.0F - 20.0F;
+		float headSize = fitSize(bold, cat.label(), 9.6F, 7.6F, headMax);
+		bold.drawString(graphics, clip(bold, cat.label(), headSize, headMax), x + pad + 21.0F, headY + (12.0F - headSize) * 0.5F, headSize, MagneticTheme.TEXT_PRIMARY);
+		Render2D.drawRoundedRect(graphics, x + pad + 2.0F, y + 28.0F, w - pad * 2.0F - 4.0F, 1.0F, 0.5F, 0x16FFFFFF);
 
-		float tx = x + backW + 12.0F;
-		float maxTw = w - backW - 14.0F;
-		bold.drawString(graphics, clip(bold, this.configModule.displayName(), 11.0F, maxTw), tx, y + 3.0F, 11.0F, MagneticTheme.TEXT_PRIMARY);
-		regular.drawString(graphics, clip(regular, this.configModule.description(), 7.8F, maxTw), tx, y + 18.0F, 7.8F, MagneticTheme.TEXT_SECONDARY);
-		Render2D.drawRoundedRect(graphics, x, y + 36.0F, w, 1.0F, 0.0F, OBSIDIAN_BORDER);
+		List<SubCategory> subs = subsFor(cat);
+		boolean searching = isSearching();
+		float listY = y + 34.0F;
+		float itemGap = 3.0F;
+		float itemH = Mth.clamp((h - 34.0F - pad - (subs.size() - 1) * itemGap) / Math.max(1, subs.size()), 16.0F, 24.0F);
+		float itemW = w - pad * 2.0F;
+		int selected = Mth.clamp(activeSubIndex, 0, Math.max(0, subs.size() - 1));
+		if (!searching && !subs.isEmpty()) {
+			this.sidebarPill.setTarget(x + pad, listY + selected * (itemH + itemGap), itemW, itemH);
+			Render2D.drawRoundedPanel(graphics, this.sidebarPill.x(), this.sidebarPill.y(), this.sidebarPill.w(), this.sidebarPill.h(), 7.0F,
+				MagneticTheme.withAlpha(accent, 44), MagneticTheme.withAlpha(accent, 150));
+			Render2D.drawRoundedRect(graphics, this.sidebarPill.x() + 1.5F, this.sidebarPill.y() + 5.0F, 2.0F, this.sidebarPill.h() - 10.0F, 1.0F, accent);
+		}
+		Render2D.pushScissor(graphics, x, listY - 1.0F, w, h - (listY - y) - pad + 2.0F);
+		for (int i = 0; i < subs.size(); i++) {
+			SubCategory sub = subs.get(i);
+			float iy = listY + i * (itemH + itemGap);
+			if (iy + itemH > y + h - 2.0F) {
+				break;
+			}
+			boolean act = !searching && i == selected;
+			boolean hov = hit(mouseX, mouseY, x + pad, iy, itemW, itemH);
+			if (!act && hov) {
+				Render2D.drawRoundedRect(graphics, x + pad, iy, itemW, itemH, 7.0F, 0x1AFFFFFF);
+			}
+			String count = String.valueOf(countModules(cat, sub));
+			float countW = regular.getWidth(count, 7.0F);
+			float labelMax = itemW - 20.0F - countW - 6.0F;
+			SmoothFontRenderer f = act ? bold : regular;
+			float size = fitSize(f, sub.label(), 8.4F, 7.0F, labelMax);
+			f.drawString(graphics, clip(f, sub.label(), size, labelMax), x + pad + 10.0F, iy + (itemH - size) * 0.5F, size,
+				act || hov ? MagneticTheme.TEXT_PRIMARY : MagneticTheme.TEXT_SECONDARY);
+			regular.drawString(graphics, count, x + pad + itemW - 8.0F - countW, iy + (itemH - 7.0F) * 0.5F, 7.0F,
+				act ? accent : MagneticTheme.TEXT_MUTED);
+			final int idx = i;
+			this.clickZones.add(new ClickZone(x + pad, iy, itemW, itemH, () -> selectSubcategory(idx)));
+		}
+		Render2D.popScissor(graphics);
+	}
+
+	/** Header inside the Modules panel while a module's configurator is open (name, description, master toggle). */
+	private float renderConfigPanelHeader(GuiGraphicsExtractor graphics, SmoothFontRenderer regular, SmoothFontRenderer bold,
+										  float mouseX, float mouseY, float x, float y, float w, int accent) {
+		float h = 30.0F;
+		MagneticModules.ModuleId id = this.configModule;
+		boolean on = MagneticModules.isEnabled(id);
+		MotionEngine.ToggleMotion tm = this.toggleMotions.computeIfAbsent(id, k -> new MotionEngine.ToggleMotion(on));
+		tm.set(on);
+		float swW = 34.0F;
+		float swH = 18.0F;
+		float swX = x + w - swW - 4.0F;
+		boolean hovSw = hit(mouseX, mouseY, swX - 4.0F, y, swW + 8.0F, h);
+		MagneticTheme.drawToggleSwitch(graphics, swX, y + (h - swH) * 0.5F - 3.0F, swW, swH, tm.progress(), tm.stretchFactor(), hovSw, accent);
+		this.clickZones.add(new ClickZone(swX - 4.0F, y, swW + 8.0F, h, () -> MagneticModules.toggle(id)));
+		float maxTw = w - swW - 20.0F;
+		float nameSize = fitSize(bold, id.displayName(), 11.0F, 8.5F, maxTw);
+		bold.drawString(graphics, clip(bold, id.displayName(), nameSize, maxTw), x + 2.0F, y + 1.0F, nameSize, MagneticTheme.TEXT_PRIMARY);
+		regular.drawString(graphics, clip(regular, id.description(), 7.4F, maxTw), x + 2.0F, y + 15.0F, 7.4F, MagneticTheme.TEXT_SECONDARY);
+		Render2D.drawRoundedRect(graphics, x, y + h, w, 1.0F, 0.5F, 0x16FFFFFF);
+		return h + 7.0F;
+	}
+
+	/** Zone 5 (bottom-left): opens the global Magnetic client settings. */
+	private void renderSettingsButton(GuiGraphicsExtractor graphics, SmoothFontRenderer regular, SmoothFontRenderer bold,
+									  float mouseX, float mouseY, float x, float y, float w, float h, int accent) {
+		boolean hov = hit(mouseX, mouseY, x, y, w, h);
+		Render2D.drawFrostedGlassPanel(graphics, x, y, w, h, 9.0F,
+			hov ? MagneticTheme.GLASS_TINT_HOVER : MagneticTheme.GLASS_TINT,
+			hov ? MagneticTheme.withAlpha(accent, 170) : MagneticTheme.GLASS_BORDER);
+		Render2D.drawCursorRevealGlow(graphics, x, y, w, h, 9.0F, mouseX, mouseY, hov ? 0.9F : 0.3F);
+		float iconSize = Math.min(14.0F, h - 14.0F);
+		MagneticIcons.draw(graphics, MagneticIcons.SETTINGS, x + 10.0F, y + (h - iconSize) * 0.5F, iconSize,
+			hov ? accent : MagneticTheme.TEXT_SECONDARY);
+		String label = MagneticI18n.tr("Magnetic Settings", "Ustawienia Magnetic");
+		float textX = x + 10.0F + iconSize + 7.0F;
+		float maxW = x + w - 8.0F - textX;
+		float size = fitSize(bold, label, 8.6F, 6.8F, maxW);
+		bold.drawString(graphics, clip(bold, label, size, maxW), textX, y + (h - size) * 0.5F, size,
+			hov ? MagneticTheme.TEXT_PRIMARY : MagneticTheme.TEXT_SECONDARY);
+		if (hov && bold.getWidth(label, size) > maxW) {
+			this.pendingTooltip = new Tooltip(label, x, y, w);
+		}
+		this.clickZones.add(new ClickZone(x, y, w, h, () -> selectTab(Tab.SETTINGS)));
+	}
+
+	/** Zone 6 (bottom, between Settings and Categories): compact HUD positioning button with tooltip. */
+	private void renderHudEditorButton(GuiGraphicsExtractor graphics, SmoothFontRenderer bold,
+									   float mouseX, float mouseY, float x, float y, float w, float h, int accent) {
+		boolean hov = hit(mouseX, mouseY, x, y, w, h);
+		Render2D.drawFrostedGlassPanel(graphics, x, y, w, h, 9.0F,
+			hov ? MagneticTheme.withAlpha(accent, 40) : MagneticTheme.GLASS_TINT,
+			hov ? MagneticTheme.withAlpha(accent, 175) : MagneticTheme.GLASS_BORDER);
+		Render2D.drawCursorRevealGlow(graphics, x, y, w, h, 9.0F, mouseX, mouseY, hov ? 0.9F : 0.3F);
+		float iconSize = Math.min(14.0F, h - 14.0F);
+		int fg = hov ? MagneticTheme.TEXT_PRIMARY : MagneticTheme.TEXT_SECONDARY;
+		boolean withLabel = w > h + 10.0F;
+		if (withLabel) {
+			MagneticIcons.draw(graphics, MagneticIcons.HUD_EDITOR, x + 10.0F, y + (h - iconSize) * 0.5F, iconSize, hov ? accent : fg);
+			float textX = x + 10.0F + iconSize + 6.0F;
+			float maxW = x + w - 8.0F - textX;
+			bold.drawString(graphics, clip(bold, "HUD", 8.4F, maxW), textX, y + (h - 8.4F) * 0.5F, 8.4F, fg);
+		} else {
+			MagneticIcons.drawCentered(graphics, MagneticIcons.HUD_EDITOR, x + w * 0.5F, y + h * 0.5F, iconSize, hov ? accent : fg);
+		}
+		if (hov) {
+			this.pendingTooltip = new Tooltip(MagneticI18n.tr("HUD Editor – rearrange HUD modules", "Edytor HUD – rozmieść moduły HUD"), x, y, w);
+		}
+		this.clickZones.add(new ClickZone(x, y, w, h, () -> selectTab(Tab.HUD_EDITOR)));
+	}
+
+	/** Zone 7 (bottom-right): primary category switcher (PNG icon + label, icon-only when narrow). */
+	private void renderCategoriesBar(GuiGraphicsExtractor graphics, SmoothFontRenderer regular, SmoothFontRenderer bold,
+									 float mouseX, float mouseY, float x, float y, float w, float h, int accent) {
+		Render2D.drawFrostedGlassPanel(graphics, x, y, w, h, 9.0F, MagneticTheme.GLASS_TINT, MagneticTheme.GLASS_BORDER);
+		MainCategory[] cats = MainCategory.values();
+		float pad = 4.0F;
+		float itemW = (w - pad * 2.0F) / cats.length;
+		float itemH = h - pad * 2.0F;
+		MainCategory current = this.activeTab == Tab.COSMETICS ? MainCategory.COSMETICS : activeCategory;
+		float iconSize = Math.min(13.0F, itemH - 10.0F);
+		float labelSize = 8.0F;
+		// One shared decision so every item looks the same: labels only if the widest one fits
+		float widest = 0.0F;
+		for (MainCategory c : cats) {
+			widest = Math.max(widest, bold.getWidth(c.label(), labelSize));
+		}
+		boolean showLabels = iconSize + 5.0F + widest + 14.0F <= itemW;
+
+		this.categoryPill.setTarget(x + pad + current.ordinal() * itemW, y + pad, itemW, itemH);
+		Render2D.drawRoundedPanel(graphics, this.categoryPill.x() + 1.0F, this.categoryPill.y(), this.categoryPill.w() - 2.0F, this.categoryPill.h(), 6.5F,
+			MagneticTheme.withAlpha(accent, 46), MagneticTheme.withAlpha(accent, 150));
+		float indW = Math.max(12.0F, this.categoryPill.w() * 0.36F);
+		Render2D.drawRoundedRect(graphics, this.categoryPill.x() + (this.categoryPill.w() - indW) * 0.5F, this.categoryPill.y() + itemH - 2.5F, indW, 2.0F, 1.0F, accent);
+
+		for (int i = 0; i < cats.length; i++) {
+			MainCategory c = cats[i];
+			float ix = x + pad + i * itemW;
+			boolean act = c == current;
+			boolean hov = hit(mouseX, mouseY, ix, y + pad, itemW, itemH);
+			if (hov && !act) {
+				Render2D.drawRoundedRect(graphics, ix + 1.0F, y + pad, itemW - 2.0F, itemH, 6.5F, 0x16FFFFFF);
+			}
+			int fg = act ? MagneticTheme.TEXT_PRIMARY : (hov ? MagneticTheme.TEXT_PRIMARY : MagneticTheme.TEXT_SECONDARY);
+			int iconCol = act ? accent : fg;
+			if (showLabels) {
+				float lw = bold.getWidth(c.label(), labelSize);
+				float total = iconSize + 5.0F + lw;
+				float sx = ix + (itemW - total) * 0.5F;
+				MagneticIcons.draw(graphics, c.icon, sx, y + (h - iconSize) * 0.5F, iconSize, iconCol);
+				(act ? bold : regular).drawString(graphics, c.label(), sx + iconSize + 5.0F, y + (h - labelSize) * 0.5F, labelSize, fg);
+			} else {
+				MagneticIcons.drawCentered(graphics, c.icon, ix + itemW * 0.5F, y + h * 0.5F, iconSize, iconCol);
+				if (hov) {
+					this.pendingTooltip = new Tooltip(c.label(), ix, y, itemW);
+				}
+			}
+			this.clickZones.add(new ClickZone(ix, y + pad, itemW, itemH, () -> selectCategory(c)));
+		}
+	}
+
+	/** Small tooltip pill drawn above its anchor (clamped to the screen). */
+	private void renderTooltip(GuiGraphicsExtractor graphics, SmoothFontRenderer regular, int accent) {
+		Tooltip tip = this.pendingTooltip;
+		if (tip == null) {
+			return;
+		}
+		float size = 7.6F;
+		float tw = Math.min(regular.getWidth(tip.text(), size), this.width - 24.0F);
+		float w = tw + 16.0F;
+		float h = 18.0F;
+		float x = Mth.clamp(tip.anchorX() + (tip.anchorW() - w) * 0.5F, 4.0F, this.width - w - 4.0F);
+		float y = tip.anchorY() - h - 5.0F;
+		Render2D.drawRoundedPanel(graphics, x, y, w, h, 6.0F, 0xF00D0E14, MagneticTheme.withAlpha(accent, 120));
+		regular.drawString(graphics, clip(regular, tip.text(), size, tw), x + 8.0F, y + (h - size) * 0.5F, size, MagneticTheme.TEXT_PRIMARY);
+	}
+
+	// ───────────────────────────── Navigation ─────────────────────────────
+
+	private boolean isSearching() {
+		return this.activeTab == Tab.MODS && !this.searchField.getText().trim().isEmpty();
+	}
+
+	/** True when Back has nothing left to step out of and will close the GUI. */
+	private boolean isTopLevel() {
+		return this.configModule == null && this.activeTab == Tab.MODS && !isSearching() && activeSubIndex == 0;
+	}
+
+	private void goBack() {
+		if (this.configModule != null) {
+			closeConfigView();
+		} else if (this.activeTab == Tab.COSMETICS) {
+			selectCategory(MainCategory.ALL);
+		} else if (isSearching()) {
+			clearSearch();
+		} else if (activeSubIndex != 0) {
+			selectSubcategory(0);
+		} else {
+			onClose();
+		}
+	}
+
+	private void clearSearch() {
+		this.searchField.setText("");
+		this.searchFocused = false;
+		this.searchField.setFocused(false);
+		this.scroller.reset();
+	}
+
+	private void selectCategory(MainCategory c) {
+		closeConfigView();
+		if (c == MainCategory.COSMETICS) {
+			if (this.activeTab != Tab.COSMETICS) {
+				selectTab(Tab.COSMETICS);
+			}
+			return;
+		}
+		if (activeCategory != c) {
+			activeCategory = c;
+			activeSubIndex = 0;
+			this.sidebarPill.reset();
+		}
+		this.scroller.reset();
+		if (this.activeTab != Tab.MODS) {
+			selectTab(Tab.MODS);
+		}
+	}
+
+	private void selectSubcategory(int idx) {
+		closeConfigView();
+		if (this.activeTab != Tab.MODS) {
+			selectTab(Tab.MODS);
+		}
+		if (activeSubIndex != idx) {
+			activeSubIndex = idx;
+			this.scroller.reset();
+		}
+		if (isSearching()) {
+			clearSearch();
+		}
+	}
+
+	private static SubCategory currentSub() {
+		List<SubCategory> subs = subsFor(activeCategory);
+		return subs.get(Mth.clamp(activeSubIndex, 0, subs.size() - 1));
 	}
 
 	private List<MagneticModules.ModuleId> collectFilteredModules() {
 		String q = this.searchField.getText().trim().toLowerCase(Locale.ROOT);
 		List<MagneticModules.ModuleId> list = new ArrayList<>();
+		SubCategory sub = currentSub();
 		for (MagneticModules.ModuleId id : MagneticModules.ModuleId.values()) {
-			if (!matchesSubCategory(id, this.activeSub)) continue;
-			if (q.isEmpty() || id.displayName().toLowerCase(Locale.ROOT).contains(q)
-				|| id.description().toLowerCase(Locale.ROOT).contains(q)
-				|| id.category.label().toLowerCase(Locale.ROOT).contains(q)) {
+			if (!q.isEmpty()) {
+				// Search is global: it ignores the selected category so nothing is ever "hidden"
+				if (id.displayName().toLowerCase(Locale.ROOT).contains(q)
+					|| id.description().toLowerCase(Locale.ROOT).contains(q)
+					|| id.category.label().toLowerCase(Locale.ROOT).contains(q)) {
+					list.add(id);
+				}
+			} else if (activeCategory.contains(id) && sub.filter().test(id)) {
 				list.add(id);
 			}
 		}
 		return list;
 	}
 
-	private int countModules(ModSubCategory sub) {
+	private static int countModules(MainCategory cat, SubCategory sub) {
 		int c = 0;
 		for (MagneticModules.ModuleId id : MagneticModules.ModuleId.values()) {
-			if (matchesSubCategory(id, sub)) c++;
+			if (cat.contains(id) && sub.filter().test(id)) c++;
 		}
 		return c;
+	}
+
+	/** Largest font size in [minSize, baseSize] at which {@code text} fits {@code maxW} (callers still clip below min). */
+	private static float fitSize(SmoothFontRenderer font, String text, float baseSize, float minSize, float maxW) {
+		float w = font.getWidth(text, baseSize);
+		if (w <= maxW || w <= 0.0F) {
+			return baseSize;
+		}
+		return Math.max(minSize, baseSize * maxW / w);
 	}
 
 	private void renderModsGrid(GuiGraphicsExtractor graphics, SmoothFontRenderer regular, SmoothFontRenderer bold,
@@ -582,8 +899,9 @@ public class MagneticClickGuiScreen extends Screen {
 			float gearY = cy + (cardH - 22.0F) * 0.5F;
 			boolean hovGear = inView && hit(mouseX, mouseY, gearX, gearY, 22.0F, 22.0F);
 			Render2D.drawRoundedPanel(graphics, gearX, gearY, 22.0F, 22.0F, 6.0F,
-				hovGear ? 0x30FFFFFF : 0x16FFFFFF, OBSIDIAN_BORDER);
-			regular.drawString(graphics, "⚙", gearX + 6.5F, gearY + 5.5F, 9.5F, MagneticTheme.TEXT_PRIMARY);
+				hovGear ? 0x30FFFFFF : 0x16FFFFFF, hovGear ? MagneticTheme.withAlpha(accent, 160) : OBSIDIAN_BORDER);
+			MagneticIcons.drawCentered(graphics, MagneticIcons.SETTINGS, gearX + 11.0F, gearY + 11.0F, 12.0F,
+				hovGear ? accent : MagneticTheme.TEXT_SECONDARY);
 
 			float swW = 36.0F;
 			float swH = 18.0F;
@@ -655,7 +973,7 @@ public class MagneticClickGuiScreen extends Screen {
 						Render2D.drawRoundedPanel(graphics, cx, curY, cw, chipH, 6.0F,
 							sel ? MagneticTheme.withAlpha(accent, 65) : (hov ? OBSIDIAN_CARD_HOVER : OBSIDIAN_CARD),
 							sel ? accent : OBSIDIAN_BORDER);
-						regular.drawString(graphics, name, cx + 8.0F, curY + 6.5F, 7.6F, MagneticTheme.TEXT_PRIMARY);
+						regular.drawString(graphics, clip(regular, name, 7.6F, cw - 16.0F), cx + 8.0F, curY + 6.5F, 7.6F, MagneticTheme.TEXT_PRIMARY);
 						final String pick = name;
 						addClippedZone(cx, curY, cw, chipH, () -> {
 							MagneticModules.config().customImageFile = pick;
@@ -789,8 +1107,9 @@ public class MagneticClickGuiScreen extends Screen {
 				String vStr = sd.step() >= 1.0F && Math.abs(val - Math.round(val)) < 0.05
 					? (Math.round(val) + sd.suffix())
 					: (String.format(Locale.US, "%.2f", val).replaceAll("\\.?0+$", "") + sd.suffix());
-				regular.drawString(graphics, sd.label(), x + 10.0F, y + 7.0F, 8.2F, MagneticTheme.TEXT_PRIMARY);
-				bold.drawString(graphics, vStr, x + w - bold.getWidth(vStr, 8.2F) - 10.0F, y + 7.0F, 8.2F, accent);
+				float vW = bold.getWidth(vStr, 8.2F);
+				regular.drawString(graphics, clip(regular, sd.label(), 8.2F, w - vW - 30.0F), x + 10.0F, y + 7.0F, 8.2F, MagneticTheme.TEXT_PRIMARY);
+				bold.drawString(graphics, vStr, x + w - vW - 10.0F, y + 7.0F, 8.2F, accent);
 
 				float sx = x + 12.0F;
 				float sw = w - 24.0F;
@@ -836,7 +1155,7 @@ public class MagneticClickGuiScreen extends Screen {
 				Render2D.drawRoundedPanel(graphics, x + 8.0F, y + 19.0F, w - 16.0F, 21.0F, 5.0F,
 					foc ? 0x32FFFFFF : 0x26080A10, foc ? accent : OBSIDIAN_BORDER);
 				tf.render(graphics, regular, x + 14.0F, y + 24.5F, w - 28.0F, 8.0F,
-					MagneticTheme.TEXT_PRIMARY, MagneticTheme.TEXT_MUTED, accent, "Wpisz tekst...", foc);
+					MagneticTheme.TEXT_PRIMARY, MagneticTheme.TEXT_MUTED, accent, MagneticI18n.tr("Type text...", "Wpisz tekst..."), foc);
 				addClippedZone(x + 8.0F, y + 19.0F, w - 16.0F, 21.0F, () -> focusConfigText(key, tf));
 			}
 			case MagneticModules.ColorDef col -> {
@@ -850,7 +1169,8 @@ public class MagneticClickGuiScreen extends Screen {
 					sx -= bw + 4.0F;
 					Render2D.drawRoundedPanel(graphics, sx, y + 8.5F, bw, 19.0F, 5.0F,
 						sel ? MagneticTheme.withAlpha(accent, 75) : 0x1CFFFFFF, sel ? accent : OBSIDIAN_BORDER);
-					regular.drawString(graphics, "Motyw", sx + 7.5F, y + 13.0F, 7.2F, MagneticTheme.TEXT_PRIMARY);
+					String themeLbl = MagneticI18n.tr("Theme", "Motyw");
+					regular.drawString(graphics, clip(regular, themeLbl, 7.2F, bw - 8.0F), sx + (bw - Math.min(bw - 8.0F, regular.getWidth(themeLbl, 7.2F))) * 0.5F, y + 13.0F, 7.2F, MagneticTheme.TEXT_PRIMARY);
 					addClippedZone(sx, y + 8.5F, bw, 19.0F, () -> col.setter().accept(0));
 					sx -= 14.0F;
 				}
@@ -1153,10 +1473,6 @@ public class MagneticClickGuiScreen extends Screen {
 		if (t == Tab.COSMETICS) {
 			this.cosmeticsOverlay.onOpen(null);
 		}
-	}
-
-	private static boolean matchesSubCategory(MagneticModules.ModuleId id, ModSubCategory sub) {
-		return sub.category == null || id.category == sub.category;
 	}
 
 	@Override

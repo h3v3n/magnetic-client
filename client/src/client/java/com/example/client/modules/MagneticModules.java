@@ -188,8 +188,11 @@ public final class MagneticModules {
 			"Glowing 3D wisps orbiting you, all players or your last attacked target",
 			"Świetliste duszki 3D krążące wokół Ciebie, graczy lub ostatnio uderzonego celu", Category.VISUAL, false, false, 0, 0),
 		KILL_EFFECTS("kill_effects", "Kill Effects", "Efekty zabójstw",
-			"Client-side death animations for other players: Angel ascension or Black Hole",
-			"Klienckie animacje śmierci innych graczy: wniebowstąpienie (Angel) lub czarna dziura", Category.VISUAL, false, false, 0, 0),
+			"Client-side death animations for other players: Angel, Black Hole, Lightning, Soul and more",
+			"Klienckie animacje śmierci innych graczy: Anioł, Czarna dziura, Piorun, Dusza i więcej", Category.VISUAL, false, false, 0, 0),
+		ARROW_TRAILS("arrow_trails", "Arrow Trails", "Smugi strzał",
+			"Clean ribbon trails behind flying arrows with color/fade options and an optional block impact wave",
+			"Czyste smugi za lecącymi strzałami z kolorem, zanikaniem i opcjonalną falą przy trafieniu w blok", Category.VISUAL, false, false, 0, 0),
 		HAND_GLOW("hand_glow", "Hand Glow", "Hand Glow",
 			"Neon contour glow around your first-person hand and item, with motion smoke",
 			"Neonowa poświata wokół obrysu ręki i przedmiotu w 1. osobie oraz dym przy ruchu", Category.VISUAL, false, false, 0, 0),
@@ -325,6 +328,9 @@ public final class MagneticModules {
 		public String waypointsKeyName;
 		public String quickWaypointKeyName;
 		public boolean snapHudToGrid = true;
+		// Top-left HUD brand pill
+		public boolean hudShowLogo = true;
+		public boolean hudShowFps = true;
 		public boolean hudRealTimeBlur = true;
 		public boolean onboardingCompleted = false;
 		// Performance diagnostics
@@ -393,12 +399,25 @@ public final class MagneticModules {
 		public boolean spiritWispsHideFirstPerson = true;
 
 		// Kill Effects
-		public String killEffectsMode = "ANGEL"; // ANGEL, BLACK_HOLE
+		public String killEffectsMode = "ANGEL"; // ANGEL, BLACK_HOLE, LIGHTNING, BLOOD_BURST, SOUL_RISE, SHOCKWAVE, VORTEX
 		public boolean killEffectsSyncAccent = true;
 		public int killEffectsColor = 0xFFFFE6A8;
 		public float killEffectsDuration = 2.0F;
 		public boolean killEffectsParticles = true;
 		public boolean killEffectsSound = true;
+
+		// Arrow Trails
+		public boolean arrowTrailsSyncAccent = true;
+		public int arrowTrailsColor = 0xFF7DD3FC;
+		public boolean arrowTrailsRainbow = false;
+		public float arrowTrailsLength = 0.6F;
+		public float arrowTrailsWidth = 0.16F;
+		public float arrowTrailsGlow = 1.0F;
+		public String arrowTrailsFade = "SMOOTH"; // SMOOTH, LINEAR, TAPER
+		public boolean arrowTrailsOnlyOwn = false;
+		public boolean arrowTrailsHideInGround = true;
+		public boolean arrowTrailsImpactWave = true;
+		public String arrowTrailsImpactStyle = "SMOOTH"; // SMOOTH, MINECRAFT
 		public int hitboxColor = 0xFF38BDF8;
 		public int hitboxSightColor = 0xFFEF4444;
 		public boolean hitboxShowSightLine = true;
@@ -982,8 +1001,10 @@ public final class MagneticModules {
 			}
 			case KILL_EFFECTS -> {
 				list.add(new ChoiceDef(tr("Mode", "Tryb"),
-					List.of("ANGEL", "BLACK_HOLE"),
-					List.of(tr("Angel", "Anioł"), tr("Black Hole", "Czarna dziura")),
+					List.of("ANGEL", "BLACK_HOLE", "LIGHTNING", "BLOOD_BURST", "SOUL_RISE", "SHOCKWAVE", "VORTEX"),
+					List.of(tr("Angel", "Anioł"), tr("Black Hole", "Czarna dziura"), tr("Lightning Strike", "Uderzenie pioruna"),
+						tr("Blood Burst", "Eksplozja krwi"), tr("Soul Rise", "Ulatująca dusza"),
+						tr("Explosion Shockwave", "Fala uderzeniowa"), tr("Vortex Swirl", "Wir")),
 					() -> cfg.killEffectsMode, v -> { cfg.killEffectsMode = v; save(); }));
 				list.add(new ToggleDef(tr("Accent Color Sync", "Synchronizuj z kolorem akcentu"),
 					() -> cfg.killEffectsSyncAccent, v -> { cfg.killEffectsSyncAccent = v; save(); }));
@@ -997,6 +1018,38 @@ public final class MagneticModules {
 					() -> cfg.killEffectsParticles, v -> { cfg.killEffectsParticles = v; save(); }));
 				list.add(new ToggleDef(tr("Sound Effect", "Efekt dźwiękowy"),
 					() -> cfg.killEffectsSound, v -> { cfg.killEffectsSound = v; save(); }));
+			}
+			case ARROW_TRAILS -> {
+				list.add(new ToggleDef(tr("Sync With Client Accent", "Synchronizuj z kolorem akcentu"),
+					() -> cfg.arrowTrailsSyncAccent, v -> { cfg.arrowTrailsSyncAccent = v; save(); }));
+				if (!cfg.arrowTrailsSyncAccent) {
+					list.add(new ColorDef(tr("Trail Color", "Kolor smugi"), () -> cfg.arrowTrailsColor,
+						c -> { cfg.arrowTrailsColor = 0xFF000000 | c; save(); }, false));
+				}
+				list.add(new ToggleDef(tr("Rainbow Gradient", "Tęczowy gradient"),
+					() -> cfg.arrowTrailsRainbow, v -> { cfg.arrowTrailsRainbow = v; save(); }));
+				list.add(new ChoiceDef(tr("Fade Style", "Styl zanikania"),
+					List.of("SMOOTH", "LINEAR", "TAPER"),
+					List.of(tr("Smooth", "Płynny"), tr("Linear", "Liniowy"), tr("Taper (thin tail)", "Zwężający (cienki ogon)")),
+					() -> cfg.arrowTrailsFade, v -> { cfg.arrowTrailsFade = v; save(); }));
+				list.add(new SliderDef(tr("Trail Length", "Długość smugi"), 0.15F, 2.0F, 0.05F, " s",
+					() -> cfg.arrowTrailsLength, v -> { cfg.arrowTrailsLength = (float) v; save(); }));
+				list.add(new SliderDef(tr("Trail Width", "Szerokość smugi"), 0.04F, 0.4F, 0.01F, "",
+					() -> cfg.arrowTrailsWidth, v -> { cfg.arrowTrailsWidth = (float) v; save(); }));
+				list.add(new SliderDef(tr("Glow Intensity", "Intensywność poświaty"), 0.2F, 2.0F, 0.05F, "x",
+					() -> cfg.arrowTrailsGlow, v -> { cfg.arrowTrailsGlow = (float) v; save(); }));
+				list.add(new ToggleDef(tr("Only My Arrows", "Tylko moje strzały"),
+					() -> cfg.arrowTrailsOnlyOwn, v -> { cfg.arrowTrailsOnlyOwn = v; save(); }));
+				list.add(new ToggleDef(tr("Fade Out When Stuck", "Zanikaj po wbiciu się"),
+					() -> cfg.arrowTrailsHideInGround, v -> { cfg.arrowTrailsHideInGround = v; save(); }));
+				list.add(new ToggleDef(tr("Block Impact Wave", "Fala przy trafieniu w blok"),
+					() -> cfg.arrowTrailsImpactWave, v -> { cfg.arrowTrailsImpactWave = v; save(); }));
+				if (cfg.arrowTrailsImpactWave) {
+					list.add(new ChoiceDef(tr("Wave Style", "Styl fali"),
+						List.of("SMOOTH", "MINECRAFT"),
+						List.of(tr("Smooth", "Płynna"), tr("Minecraft (Pixelated)", "Minecraft (pikselowa)")),
+						() -> cfg.arrowTrailsImpactStyle, v -> { cfg.arrowTrailsImpactStyle = v; save(); }));
+				}
 			}
 			case SPIRIT_WISPS -> {
 				list.add(new ChoiceDef(tr("Target Mode", "Tryb celu"),

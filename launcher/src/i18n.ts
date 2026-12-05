@@ -45,8 +45,8 @@ const STATIC_DICTIONARY: Record<string, { en: string; pl: string }> = {
   "top.clear": { en: "Clear", pl: "Wyczyść" },
   "top.accountTitle": { en: "Switch Minecraft Account", pl: "Zmień konto Minecraft" },
   "home.subtitle": {
-    en: "Clean Magnetic Reworked ecosystem with native 3D sync, Modrinth mod cart, and real-time bridge.json profile synchronization.",
-    pl: "Czysty ekosystem Magnetic Reworked z natywną synchronizacją 3D, koszykiem modów Modrinth oraz szyfrowanym profilem bridge.json.",
+    en: "Lightweight, performance-tuned Minecraft client.",
+    pl: "Lekki, zoptymalizowany klient Minecraft.",
   },
   "home.syncOpt": { en: "⚡ Sync Optimization Pack", pl: "⚡ Synchronizuj Pakiet Optymalizacyjny" },
   "home.console": { en: "⌘ Log Console", pl: "⌘ Konsola Logów" },

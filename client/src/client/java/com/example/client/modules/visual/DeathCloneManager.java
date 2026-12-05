@@ -50,6 +50,12 @@ import org.jspecify.annotations.Nullable;
  *   accent glow shell with a halo and rising soul wisps, fading out at the end.</li>
  *   <li><b>Black Hole</b> – a pulsing singularity with an accretion disk opens above the body, which is spun
  *   in a spiral, shrunk to nothing and swallowed; the hole collapses with a flash and a particle burst.</li>
+ *   <li><b>Lightning Strike</b> – a flickering jagged bolt hits the body, sparks scatter, a scorch ring spreads
+ *   on the ground and the charred clone fades away.</li>
+ *   <li><b>Blood Burst</b> – the body swells and pops into ballistic droplets that bounce and leave a splat.</li>
+ *   <li><b>Soul Rise</b> – a limp, translucent ghost drifts upward in a lazy sine path wrapped in soul flames.</li>
+ *   <li><b>Explosion Shockwave</b> – flash, double ground shockwave, spherical blast ring, sparks and smoke.</li>
+ *   <li><b>Vortex Swirl</b> – a spinning tornado of rings and helix particles twists the body away.</li>
  * </ul>
  *
  * <p>Allocation-free per frame: effects, particles, pose objects and vertex buffers are pooled; the only
@@ -60,9 +66,24 @@ import org.jspecify.annotations.Nullable;
 public final class DeathCloneManager {
 	public static final String MODE_ANGEL = "ANGEL";
 	public static final String MODE_BLACK_HOLE = "BLACK_HOLE";
+	public static final String MODE_LIGHTNING = "LIGHTNING";
+	public static final String MODE_BLOOD_BURST = "BLOOD_BURST";
+	public static final String MODE_SOUL_RISE = "SOUL_RISE";
+	public static final String MODE_SHOCKWAVE = "SHOCKWAVE";
+	public static final String MODE_VORTEX = "VORTEX";
+
+	private static final int M_ANGEL = 0;
+	private static final int M_BLACK_HOLE = 1;
+	private static final int M_LIGHTNING = 2;
+	private static final int M_BLOOD = 3;
+	private static final int M_SOUL = 4;
+	private static final int M_SHOCKWAVE = 5;
+	private static final int M_VORTEX = 6;
+	private static final int BOLT_SEGS = 14;
+	private static final float BOLT_HEIGHT = 16.0F;
 
 	private static final int MAX_EFFECTS = 8;
-	private static final int MAX_PARTICLES = 72;
+	private static final int MAX_PARTICLES = 96;
 	private static final int FRESH_DEATH_TICKS = 10;
 	private static final double MAX_DIST_SQ = 128.0 * 128.0;
 	private static final int FULL_BRIGHT = 0x00F000F0;
@@ -76,8 +97,11 @@ public final class DeathCloneManager {
 	private static final IntOpenHashSet HIDDEN = new IntOpenHashSet();
 	private static final Mesh ADDITIVE = new Mesh();
 	private static final Mesh DARK = new Mesh();
+	/** Soft, alpha-blended (non-additive) glow sprites – blood, smoke, scorch marks. */
+	private static final Mesh SOFT = new Mesh();
 	private static final SubmitNodeCollector.CustomGeometryRenderer ADDITIVE_RENDERER = (pose, consumer) -> ADDITIVE.emit(pose, consumer);
 	private static final SubmitNodeCollector.CustomGeometryRenderer DARK_RENDERER = (pose, consumer) -> DARK.emit(pose, consumer);
+	private static final SubmitNodeCollector.CustomGeometryRenderer SOFT_RENDERER = (pose, consumer) -> SOFT.emit(pose, consumer);
 
 	static {
 		for (int i = 0; i < MAX_EFFECTS; i++) {
@@ -107,7 +131,7 @@ public final class DeathCloneManager {
 
 	private static final class Effect {
 		boolean active;
-		boolean blackHole;
+		int mode;
 		int entityId;
 		float age;
 		float duration;
@@ -121,6 +145,9 @@ public final class DeathCloneManager {
 		int baseLight;
 		boolean burstDone;
 		float spawnAcc;
+		int strikes;
+		final float[] boltX = new float[BOLT_SEGS + 1];
+		final float[] boltZ = new float[BOLT_SEGS + 1];
 		// particles
 		int pCount;
 		final byte[] kind = new byte[MAX_PARTICLES];
@@ -147,6 +174,14 @@ public final class DeathCloneManager {
 	private static final byte P_RISE = 0;
 	private static final byte P_SPIRAL = 1;
 	private static final byte P_BURST = 2;
+	/** Ballistic additive spark (gravity + ground bounce). */
+	private static final byte P_SPARK = 3;
+	/** Ballistic blood droplet (gravity + ground stick), soft alpha-blended. */
+	private static final byte P_BLOOD = 4;
+	/** Rising, expanding smoke puff, soft alpha-blended. */
+	private static final byte P_SMOKE = 5;
+	/** Helix around the effect origin: px = radius, pz = angle, vx = angular speed, vy = rise speed. */
+	private static final byte P_HELIX = 6;
 
 	// ───────────────────────────── Detection (render thread) ─────────────────────────────
 
@@ -215,11 +250,18 @@ public final class DeathCloneManager {
 		Effect fx = acquire();
 		var cfg = MagneticModules.config();
 		fx.active = true;
-		fx.blackHole = MODE_BLACK_HOLE.equals(cfg.killEffectsMode);
+		fx.mode = modeId(cfg.killEffectsMode);
 		fx.entityId = player.getId();
 		fx.age = 0.0F;
 		fx.duration = Mth.clamp(cfg.killEffectsDuration, 1.0F, 3.0F);
-		fx.lifetime = fx.duration + (fx.blackHole ? 0.7F : 1.1F);
+		fx.lifetime = fx.duration + switch (fx.mode) {
+			case M_BLACK_HOLE -> 0.7F;
+			case M_LIGHTNING, M_VORTEX -> 0.8F;
+			case M_BLOOD -> 1.4F;
+			case M_SHOCKWAVE, M_SOUL -> 1.0F;
+			default -> 1.1F;
+		};
+		fx.strikes = 0;
 		fx.x = state.x;
 		fx.y = state.y;
 		fx.z = state.z;
@@ -263,15 +305,44 @@ public final class DeathCloneManager {
 		fx.state = state;
 
 		if (cfg.killEffectsSound && mc.level != null) {
-			if (fx.blackHole) {
-				play(mc, fx.cx, fx.cy, fx.cz, SoundEvents.BEACON_DEACTIVATE, 0.45F, 0.6F);
-				play(mc, fx.cx, fx.cy, fx.cz, SoundEvents.PORTAL_AMBIENT, 0.18F, 1.6F);
-			} else {
-				play(mc, fx.x, fx.y + 1.0, fx.z, SoundEvents.AMETHYST_BLOCK_RESONATE, 0.55F, 1.55F);
-				play(mc, fx.x, fx.y + 1.0, fx.z, SoundEvents.AMETHYST_BLOCK_CHIME, 0.9F, 1.25F);
+			switch (fx.mode) {
+				case M_BLACK_HOLE -> {
+					play(mc, fx.cx, fx.cy, fx.cz, SoundEvents.BEACON_DEACTIVATE, 0.45F, 0.6F);
+					play(mc, fx.cx, fx.cy, fx.cz, SoundEvents.PORTAL_AMBIENT, 0.18F, 1.6F);
+				}
+				case M_SOUL -> {
+					play(mc, fx.x, fx.y + 1.0, fx.z, SoundEvents.SOUL_ESCAPE.value(), 1.0F, 0.75F);
+					play(mc, fx.x, fx.y + 1.0, fx.z, SoundEvents.AMETHYST_BLOCK_RESONATE, 0.35F, 0.7F);
+				}
+				case M_VORTEX -> play(mc, fx.x, fx.y + 1.0, fx.z, SoundEvents.BREEZE_WIND_CHARGE_BURST.value(), 0.5F, 0.6F);
+				case M_ANGEL -> {
+					play(mc, fx.x, fx.y + 1.0, fx.z, SoundEvents.AMETHYST_BLOCK_RESONATE, 0.55F, 1.55F);
+					play(mc, fx.x, fx.y + 1.0, fx.z, SoundEvents.AMETHYST_BLOCK_CHIME, 0.9F, 1.25F);
+				}
+				default -> {
+					// Lightning / Blood / Shockwave play their sound on impact (see their update methods)
+				}
 			}
 		}
+		if (fx.mode == M_LIGHTNING) {
+			regenerateBolt(fx);
+		}
 		return true;
+	}
+
+	private static int modeId(@Nullable String mode) {
+		if (mode == null) {
+			return M_ANGEL;
+		}
+		return switch (mode) {
+			case MODE_BLACK_HOLE -> M_BLACK_HOLE;
+			case MODE_LIGHTNING -> M_LIGHTNING;
+			case MODE_BLOOD_BURST -> M_BLOOD;
+			case MODE_SOUL_RISE -> M_SOUL;
+			case MODE_SHOCKWAVE -> M_SHOCKWAVE;
+			case MODE_VORTEX -> M_VORTEX;
+			default -> M_ANGEL;
+		};
 	}
 
 	private static void play(Minecraft mc, double x, double y, double z, SoundEvent sound, float volume, float pitch) {
@@ -330,6 +401,7 @@ public final class DeathCloneManager {
 
 		ADDITIVE.reset();
 		DARK.reset();
+		SOFT.reset();
 		for (Effect e : EFFECTS) {
 			if (!e.active) {
 				continue;
@@ -341,10 +413,15 @@ public final class DeathCloneManager {
 				continue;
 			}
 			float t = Mth.clamp(e.age / e.duration, 0.0F, 1.0F);
-			if (e.blackHole) {
-				updateBlackHole(mc, e, t, dt, particles, cfg.killEffectsSound);
-			} else {
-				updateAngel(e, t, dt, particles);
+			boolean sound = cfg.killEffectsSound;
+			switch (e.mode) {
+				case M_BLACK_HOLE -> updateBlackHole(mc, e, t, dt, particles, sound);
+				case M_LIGHTNING -> updateLightning(mc, e, t, particles, sound);
+				case M_BLOOD -> updateBlood(mc, e, t, particles, sound);
+				case M_SOUL -> updateSoul(e, t, dt, particles);
+				case M_SHOCKWAVE -> updateShockwave(mc, e, t, particles, sound);
+				case M_VORTEX -> updateVortex(mc, e, t, dt, particles, sound);
+				default -> updateAngel(e, t, dt, particles);
 			}
 			simulateParticles(e, dt);
 
@@ -355,22 +432,28 @@ public final class DeathCloneManager {
 				s.ageInTicks += dt * 20.0F;
 				try {
 					dispatcher.submit(s, camera, s.x - cam.x, s.y - cam.y, s.z - cam.z, poseStack, collector);
-					if (!e.blackHole) {
+					if (e.mode == M_ANGEL) {
 						submitGlowShell(dispatcher, e, color, t, cam, poseStack, collector);
+					} else if (e.mode == M_SOUL) {
+						submitGlowShell(dispatcher, e, lerpColor(color, SOUL_TINT, 0.55F), t, cam, poseStack, collector);
 					}
 				} catch (Throwable ignored) {
 					// a misbehaving third-party layer must never crash the level renderer
 				}
 			}
-			if (e.blackHole) {
-				buildBlackHole(e, t, color, cam);
-			} else {
-				buildAngel(e, t, color, cam);
+			switch (e.mode) {
+				case M_BLACK_HOLE -> buildBlackHole(e, t, color, cam);
+				case M_LIGHTNING -> buildLightning(e, t, color, cam);
+				case M_BLOOD -> buildBlood(e, t, cam);
+				case M_SOUL -> buildSoul(e, t, color, cam);
+				case M_SHOCKWAVE -> buildShockwave(e, t, color, cam);
+				case M_VORTEX -> buildVortex(e, t, color, cam);
+				default -> buildAngel(e, t, color, cam);
 			}
-			buildParticles(e, color, cam);
+			buildParticles(e, e.mode == M_SOUL ? lerpColor(color, SOUL_TINT, 0.55F) : color, cam);
 		}
 
-		if (ADDITIVE.vertexCount == 0 && DARK.vertexCount == 0) {
+		if (ADDITIVE.vertexCount == 0 && DARK.vertexCount == 0 && SOFT.vertexCount == 0) {
 			return;
 		}
 		ensureTextures(mc);
@@ -380,6 +463,9 @@ public final class DeathCloneManager {
 		poseStack.pushPose();
 		if (DARK.vertexCount > 0) {
 			collector.submitCustomGeometry(poseStack, RenderTypes.entityTranslucent(WHITE_TEX), DARK_RENDERER);
+		}
+		if (SOFT.vertexCount > 0) {
+			collector.submitCustomGeometry(poseStack, RenderTypes.entityTranslucent(GLOW_TEX), SOFT_RENDERER);
 		}
 		if (ADDITIVE.vertexCount > 0) {
 			collector.submitCustomGeometry(poseStack, RenderTypes.eyes(GLOW_TEX), ADDITIVE_RENDERER);
@@ -605,6 +691,431 @@ public final class DeathCloneManager {
 		}
 	}
 
+
+	// ───────────────────────────── Lightning Strike ─────────────────────────────
+
+	private static final float LT_STRIKE = 0.10F;
+	private static final float LT_RESTRIKE = 0.22F;
+	private static final float LT_BOLT_END = 0.40F;
+
+	private static void regenerateBolt(Effect e) {
+		float wander = 0.0F;
+		for (int i = 0; i <= BOLT_SEGS; i++) {
+			float k = (float) i / BOLT_SEGS; // 0 = top, 1 = ground
+			float jitter = (1.0F - k * 0.85F) * 1.1F;
+			wander += (rand() - 0.5F) * 0.9F;
+			e.boltX[i] = (i == BOLT_SEGS) ? 0.0F : wander * 0.35F + (rand() - 0.5F) * jitter;
+			e.boltZ[i] = (i == BOLT_SEGS) ? 0.0F : (rand() - 0.5F) * jitter;
+		}
+	}
+
+	private static void updateLightning(Minecraft mc, Effect e, float t, boolean particles, boolean sound) {
+		AvatarRenderState s = e.state;
+		KillEffectPose p = e.pose;
+		s.x = e.x;
+		s.y = e.y;
+		s.z = e.z;
+		s.bodyRot = e.yaw;
+		s.scale = 1.0F;
+		float hit = Mth.clamp((t - LT_STRIKE) / 0.08F, 0.0F, 1.0F);
+		// Jolt on impact, then go stiff and fade (charred)
+		float jolt = hit > 0.0F && t < LT_BOLT_END ? Mth.sin(e.age * 55.0F) * 0.18F * (1.0F - Mth.clamp((t - LT_STRIKE) / 0.3F, 0.0F, 1.0F)) : 0.0F;
+		p.armRoll = (float) Math.toRadians(35.0) * hit + jolt;
+		p.armPitch = -0.25F * hit;
+		p.headPitch = (float) Math.toRadians(-20.0) * hit + jolt * 0.5F;
+		p.legPitch = 0.08F * hit;
+		p.legClose = -0.05F * hit;
+		s.lightCoords = (t >= LT_STRIKE && t < LT_BOLT_END) ? FULL_BRIGHT : e.baseLight;
+		p.alpha = t < 0.45F ? 1.0F : 1.0F - smooth(Mth.clamp((t - 0.45F) / 0.45F, 0.0F, 1.0F));
+		p.translucent = t >= 0.45F;
+		p.hideLayers = p.alpha < 0.5F;
+
+		int wantStrikes = t >= LT_RESTRIKE ? 2 : (t >= LT_STRIKE ? 1 : 0);
+		while (e.strikes < wantStrikes) {
+			e.strikes++;
+			regenerateBolt(e);
+			if (sound) {
+				if (e.strikes == 1) {
+					play(mc, e.x, e.y + 1.0, e.z, SoundEvents.LIGHTNING_BOLT_IMPACT, 0.9F, 1.1F);
+					play(mc, e.x, e.y + 1.0, e.z, SoundEvents.LIGHTNING_BOLT_THUNDER, 0.35F, 1.4F);
+				} else {
+					play(mc, e.x, e.y + 1.0, e.z, SoundEvents.LIGHTNING_BOLT_IMPACT, 0.5F, 1.5F);
+				}
+			}
+			if (particles) {
+				spawnBallistic(e, P_SPARK, e.strikes == 1 ? 30 : 14, 0.15F, 3.0F, 6.5F, 0.35F, 0.8F, 0.05F, 0.09F);
+			}
+		}
+	}
+
+	private static void buildLightning(Effect e, float t, int color, Vec3 cam) {
+		float rx = (float) (e.x - cam.x);
+		float ry = (float) (e.y - cam.y);
+		float rz = (float) (e.z - cam.z);
+		int boltCol = lerpColor(color, 0xFFE8F4FF, 0.55F);
+		// Pre-strike: gathering static glow above the body
+		if (t < LT_STRIKE) {
+			float k = t / LT_STRIKE;
+			billboard(rx, ry + 2.4F + 0.6F * k, rz, 0.6F + 1.4F * k, withAlpha(color, 0.35F * k));
+		}
+		if (t >= LT_STRIKE && t < LT_BOLT_END) {
+			float local = (t - LT_STRIKE) / (LT_BOLT_END - LT_STRIKE);
+			// Flicker: strobing alpha with two strong peaks (strike + restrike)
+			float flick = 0.55F + 0.45F * Mth.sin(e.age * 70.0F);
+			float peak = Math.max(1.0F - Mth.clamp((t - LT_STRIKE) / 0.06F, 0.0F, 1.0F),
+				t >= LT_RESTRIKE ? 1.0F - Mth.clamp((t - LT_RESTRIKE) / 0.06F, 0.0F, 1.0F) : 0.0F);
+			float a = Mth.clamp((0.35F + 0.65F * peak) * flick * (1.0F - local * local), 0.0F, 1.0F);
+			for (int i = 0; i < BOLT_SEGS; i++) {
+				float k0 = (float) i / BOLT_SEGS;
+				float k1 = (float) (i + 1) / BOLT_SEGS;
+				float y0 = ry + BOLT_HEIGHT * (1.0F - k0) + 0.9F;
+				float y1 = ry + BOLT_HEIGHT * (1.0F - k1) + 0.9F;
+				float x0 = rx + e.boltX[i], z0 = rz + e.boltZ[i];
+				float x1 = rx + e.boltX[i + 1], z1 = rz + e.boltZ[i + 1];
+				beam(x0, y0, z0, x1, y1, z1, 0.42F, withAlpha(color, 0.38F * a));
+				beam(x0, y0, z0, x1, y1, z1, 0.09F, withAlpha(boltCol, 0.98F * a));
+			}
+			// Impact flash on the body and ground
+			billboard(rx, ry + 1.0F, rz, 2.0F + 3.0F * peak, withAlpha(boltCol, 0.75F * a));
+			billboard(rx, ry + 0.1F, rz, 3.5F, withAlpha(color, 0.4F * a));
+		}
+		// Scorch ring spreading on the ground
+		if (t >= LT_STRIKE) {
+			float k = Mth.clamp((t - LT_STRIKE) / 0.5F, 0.0F, 1.0F);
+			float r = 0.3F + 2.4F * easeOutCubic(k);
+			float fade = 1.0F - k;
+			flatRing(rx, ry + 0.04F, rz, r * 0.78F, r, 0.0F, withAlpha(color, 0.0F), withAlpha(boltCol, 0.85F * fade), 0.0F, 36);
+			float scorch = t < 0.8F ? Math.min(1.0F, (t - LT_STRIKE) * 8.0F) : 1.0F - (t - 0.8F) / 0.2F;
+			softDisc(rx, ry + 0.03F, rz, 1.1F, withAlpha(0xFF0B0B0D, 0.55F * Mth.clamp(scorch, 0.0F, 1.0F)));
+		}
+	}
+
+	// ───────────────────────────── Blood Burst ─────────────────────────────
+
+	private static final int BLOOD_DARK = 0xFF4A0306;
+	private static final int BLOOD_BRIGHT = 0xFFB3121B;
+	private static final float BB_POP = 0.14F;
+
+	private static void updateBlood(Minecraft mc, Effect e, float t, boolean particles, boolean sound) {
+		AvatarRenderState s = e.state;
+		KillEffectPose p = e.pose;
+		s.x = e.x;
+		s.z = e.z;
+		s.bodyRot = e.yaw;
+		s.lightCoords = e.baseLight;
+		// Swell (with a nervous shiver) then pop
+		float swell = Mth.clamp(t / BB_POP, 0.0F, 1.0F);
+		float shiver = Mth.sin(e.age * 60.0F) * 0.02F * swell;
+		s.scale = t < BB_POP ? 1.0F + 0.12F * swell * swell + shiver : 0.0F;
+		s.y = e.y;
+		p.armRoll = 0.6F * swell;
+		p.armPitch = -0.4F * swell;
+		p.headPitch = -0.3F * swell;
+		p.legPitch = 0.0F;
+		p.legClose = 0.0F;
+		p.alpha = 1.0F;
+		p.translucent = false;
+		p.hideLayers = false;
+		if (!e.burstDone && t >= BB_POP) {
+			e.burstDone = true;
+			if (sound) {
+				play(mc, e.x, e.y + 1.0, e.z, SoundEvents.SLIME_SQUISH, 0.9F, 0.55F);
+				play(mc, e.x, e.y + 1.0, e.z, SoundEvents.HONEY_BLOCK_BREAK, 0.8F, 0.7F);
+				play(mc, e.x, e.y + 1.0, e.z, SoundEvents.PLAYER_HURT, 0.5F, 0.8F);
+			}
+			if (particles) {
+				spawnBallistic(e, P_BLOOD, 56, 0.9F, 2.0F, 6.0F, 0.9F, 1.6F, 0.06F, 0.12F);
+			}
+		}
+	}
+
+	private static void buildBlood(Effect e, float t, Vec3 cam) {
+		float rx = (float) (e.x - cam.x);
+		float ry = (float) (e.y - cam.y);
+		float rz = (float) (e.z - cam.z);
+		if (t >= BB_POP) {
+			float k = Mth.clamp((t - BB_POP) / 0.35F, 0.0F, 1.0F);
+			// Burst mist
+			if (k < 1.0F) {
+				softBillboard(rx, ry + 1.0F, rz, 1.0F + 2.6F * easeOutCubic(k), withAlpha(BLOOD_BRIGHT, 0.55F * (1.0F - k)));
+			}
+			// Ground splat that spreads and lingers, then fades with the effect tail
+			float life = e.age / e.lifetime;
+			float fade = life < 0.75F ? 1.0F : 1.0F - (life - 0.75F) / 0.25F;
+			float r = 0.4F + 1.0F * easeOutCubic(Mth.clamp((t - BB_POP) / 0.5F, 0.0F, 1.0F));
+			softDisc(rx, ry + 0.03F, rz, r, withAlpha(BLOOD_DARK, 0.75F * Mth.clamp(fade, 0.0F, 1.0F)));
+		}
+	}
+
+	// ───────────────────────────── Soul Rise ─────────────────────────────
+
+	private static final int SOUL_TINT = 0xFF6FF3FF;
+
+	private static void updateSoul(Effect e, float t, float dt, boolean particles) {
+		AvatarRenderState s = e.state;
+		KillEffectPose p = e.pose;
+		float rise = 3.2F * (float) Math.pow(t, 1.35);
+		float sway = Mth.sin(e.age * 2.6F) * 0.32F * Math.min(1.0F, t * 3.0F);
+		float yawRad = (float) Math.toRadians(e.yaw);
+		s.x = e.x + Mth.cos(yawRad) * sway;
+		s.y = e.y + rise + 0.08F * Mth.sin(e.age * 4.0F);
+		s.z = e.z + Mth.sin(yawRad) * sway;
+		s.bodyRot = e.yaw + Mth.sin(e.age * 1.7F) * 10.0F;
+		s.scale = 1.0F;
+		s.lightCoords = FULL_BRIGHT;
+		float limp = smooth(Mth.clamp(t / 0.25F, 0.0F, 1.0F));
+		p.armRoll = 0.10F * limp + Mth.sin(e.age * 3.0F) * 0.05F;
+		p.armPitch = 0.25F * limp + Mth.sin(e.age * 2.2F) * 0.12F * limp;
+		p.headPitch = 0.45F * limp;
+		p.legPitch = 0.18F * limp + Mth.sin(e.age * 2.0F) * 0.08F;
+		p.legClose = 0.04F * limp;
+		p.alpha = 0.62F * (t < 0.6F ? 1.0F : 1.0F - smooth((t - 0.6F) / 0.4F));
+		p.translucent = true;
+		p.hideLayers = true;
+
+		if (particles && t < 0.9F) {
+			e.spawnAcc += dt * 30.0F;
+			while (e.spawnAcc >= 1.0F) {
+				e.spawnAcc -= 1.0F;
+				int i = allocParticle(e);
+				if (i < 0) {
+					break;
+				}
+				float a = rand() * Mth.TWO_PI;
+				float r = 0.15F + rand() * 0.35F;
+				e.kind[i] = P_RISE;
+				e.px[i] = (float) (s.x + Mth.cos(a) * r);
+				e.py[i] = (float) (s.y + 0.2F + rand() * 1.6F);
+				e.pz[i] = (float) (s.z + Mth.sin(a) * r);
+				e.vx[i] = (rand() - 0.5F) * 0.2F;
+				e.vy[i] = 0.5F + rand() * 0.6F;
+				e.vz[i] = (rand() - 0.5F) * 0.2F;
+				e.maxLife[i] = 0.7F + rand() * 0.8F;
+				e.life[i] = e.maxLife[i];
+				e.size[i] = 0.06F + rand() * 0.10F;
+			}
+		}
+	}
+
+	private static void buildSoul(Effect e, float t, int color, Vec3 cam) {
+		AvatarRenderState s = e.state;
+		int soul = lerpColor(color, SOUL_TINT, 0.55F);
+		float a = e.pose.alpha / 0.62F;
+		if (a <= 0.01F) {
+			return;
+		}
+		float rx = (float) (s.x - cam.x);
+		float ry = (float) (s.y - cam.y);
+		float rz = (float) (s.z - cam.z);
+		float ramp = Mth.clamp(t / 0.15F, 0.0F, 1.0F);
+		billboard(rx, ry + 1.0F, rz, 2.6F, withAlpha(soul, 0.28F * ramp * a));
+		billboard(rx, ry + 1.6F, rz, 0.9F, withAlpha(lerpColor(soul, 0xFFFFFFFF, 0.5F), 0.35F * ramp * a));
+		// Faint tether back down to the body's origin
+		float ox = (float) (e.x - cam.x), oy = (float) (e.y - cam.y), oz = (float) (e.z - cam.z);
+		beam(ox, oy + 0.9F, oz, rx, ry + 0.9F, rz, 0.16F, withAlpha(soul, 0.22F * (1.0F - t) * ramp));
+		// Soul-fire ring left on the ground
+		float k = Mth.clamp(t / 0.6F, 0.0F, 1.0F);
+		flatRing(ox, oy + 0.05F, oz, 0.2F + 0.9F * k, 0.35F + 1.0F * k, 0.0F,
+			withAlpha(soul, 0.6F * (1.0F - k)), withAlpha(soul, 0.0F), timeSec * 1.2F, 32);
+	}
+
+	// ───────────────────────────── Explosion Shockwave ─────────────────────────────
+
+	private static final float SW_BLAST = 0.08F;
+
+	private static void updateShockwave(Minecraft mc, Effect e, float t, boolean particles, boolean sound) {
+		AvatarRenderState s = e.state;
+		KillEffectPose p = e.pose;
+		// Tense up, then get flung upward while spinning and shrinking away
+		float pre = Mth.clamp(t / SW_BLAST, 0.0F, 1.0F);
+		float post = Mth.clamp((t - SW_BLAST) / 0.28F, 0.0F, 1.0F);
+		s.x = e.x;
+		s.z = e.z;
+		s.y = e.y + 2.2F * easeOutCubic(post);
+		s.bodyRot = e.yaw + 540.0F * easeOutCubic(post);
+		s.scale = t < SW_BLAST ? 1.0F - 0.06F * pre : Math.max(0.0F, 1.0F - easeInQuad(post));
+		s.lightCoords = t >= SW_BLAST ? FULL_BRIGHT : e.baseLight;
+		p.armRoll = (float) Math.toRadians(80.0) * post;
+		p.armPitch = -0.5F * pre;
+		p.headPitch = 0.4F * pre - 0.6F * post;
+		p.legPitch = 0.35F * post;
+		p.legClose = -0.12F * post;
+		p.alpha = 1.0F;
+		p.translucent = false;
+		p.hideLayers = false;
+		if (!e.burstDone && t >= SW_BLAST) {
+			e.burstDone = true;
+			if (sound) {
+				play(mc, e.x, e.y + 1.0, e.z, SoundEvents.GENERIC_EXPLODE.value(), 0.55F, 1.25F);
+				play(mc, e.x, e.y + 1.0, e.z, SoundEvents.FIREWORK_ROCKET_BLAST, 0.8F, 0.7F);
+			}
+			if (particles) {
+				spawnBallistic(e, P_SPARK, 34, 0.6F, 4.0F, 9.0F, 0.4F, 0.9F, 0.05F, 0.10F);
+				for (int n = 0; n < 16; n++) {
+					int i = allocParticle(e);
+					if (i < 0) {
+						break;
+					}
+					float th = rand() * Mth.TWO_PI;
+					float sp = 1.2F + rand() * 2.2F;
+					e.kind[i] = P_SMOKE;
+					e.px[i] = (float) e.x + Mth.cos(th) * 0.3F;
+					e.py[i] = (float) e.y + 0.3F + rand() * 1.2F;
+					e.pz[i] = (float) e.z + Mth.sin(th) * 0.3F;
+					e.vx[i] = Mth.cos(th) * sp;
+					e.vy[i] = 0.4F + rand() * 0.8F;
+					e.vz[i] = Mth.sin(th) * sp;
+					e.maxLife[i] = 1.0F + rand() * 0.8F;
+					e.life[i] = e.maxLife[i];
+					e.size[i] = 0.5F + rand() * 0.5F;
+				}
+			}
+		}
+	}
+
+	private static void buildShockwave(Effect e, float t, int color, Vec3 cam) {
+		float rx = (float) (e.x - cam.x);
+		float ry = (float) (e.y - cam.y);
+		float rz = (float) (e.z - cam.z);
+		int hot = lerpColor(color, 0xFFFFE2B0, 0.6F);
+		if (t < SW_BLAST) {
+			float k = t / SW_BLAST;
+			billboard(rx, ry + 1.0F, rz, 0.8F + 1.2F * k, withAlpha(hot, 0.5F * k));
+			return;
+		}
+		float k = Mth.clamp((t - SW_BLAST) / 0.55F, 0.0F, 1.0F);
+		float flash = (float) Math.pow(1.0F - Mth.clamp((t - SW_BLAST) / 0.18F, 0.0F, 1.0F), 1.6);
+		billboard(rx, ry + 1.0F, rz, 1.5F + 6.5F * easeOutCubic(1.0F - flash), withAlpha(0xFFFFFFFF, 0.9F * flash));
+		billboard(rx, ry + 1.0F, rz, 3.0F + 5.0F * easeOutCubic(k), withAlpha(hot, 0.55F * (1.0F - k)));
+		// Spherical blast front (camera-facing ring)
+		float sr = 0.4F + 3.8F * easeOutCubic(k);
+		cameraRing(rx, ry + 1.0F, rz, sr * 0.82F, sr, withAlpha(color, 0.0F), withAlpha(hot, 0.85F * (1.0F - k)), 40);
+		// Two ground shockwaves (second one delayed)
+		for (int w = 0; w < 2; w++) {
+			float kk = Mth.clamp((t - SW_BLAST - w * 0.12F) / 0.6F, 0.0F, 1.0F);
+			if (kk <= 0.0F || kk >= 1.0F) {
+				continue;
+			}
+			float gr = 0.3F + (4.2F - w * 1.2F) * easeOutCubic(kk);
+			flatRing(rx, ry + 0.05F, rz, gr * 0.86F, gr, 0.0F, withAlpha(color, 0.0F),
+				withAlpha(w == 0 ? hot : color, 0.9F * (1.0F - kk)), 0.0F, 48);
+		}
+		float life = e.age / e.lifetime;
+		float scorch = life < 0.7F ? Math.min(1.0F, k * 6.0F) : 1.0F - (life - 0.7F) / 0.3F;
+		softDisc(rx, ry + 0.03F, rz, 1.4F, withAlpha(0xFF0B0B0D, 0.5F * Mth.clamp(scorch, 0.0F, 1.0F)));
+	}
+
+	// ───────────────────────────── Vortex Swirl ─────────────────────────────
+
+	private static final float VX_POP = 0.85F;
+
+	private static void updateVortex(Minecraft mc, Effect e, float t, float dt, boolean particles, boolean sound) {
+		AvatarRenderState s = e.state;
+		KillEffectPose p = e.pose;
+		float u = Mth.clamp(t / VX_POP, 0.0F, 1.0F);
+		float spinDeg = 1440.0F * u * u;
+		float lift = 1.4F * u * u;
+		float wob = 0.25F * u * (1.0F - u);
+		s.x = e.x + Mth.cos(e.age * 9.0F) * wob;
+		s.z = e.z + Mth.sin(e.age * 9.0F) * wob;
+		s.y = e.y + lift;
+		s.bodyRot = e.yaw + spinDeg;
+		s.scale = t < VX_POP ? Math.max(0.0F, 1.0F - (float) Math.pow(u, 2.2)) : 0.0F;
+		s.lightCoords = e.baseLight;
+		float lift01 = smooth(Mth.clamp(u * 2.0F, 0.0F, 1.0F));
+		p.armRoll = (float) Math.toRadians(70.0) * lift01;
+		p.armPitch = -0.2F * lift01;
+		p.headPitch = -0.3F * lift01;
+		p.legPitch = 0.25F * lift01;
+		p.legClose = -0.1F * lift01;
+		p.alpha = 1.0F;
+		p.translucent = false;
+		p.hideLayers = false;
+
+		if (particles && t < VX_POP) {
+			e.spawnAcc += dt * 52.0F;
+			while (e.spawnAcc >= 1.0F) {
+				e.spawnAcc -= 1.0F;
+				int i = allocParticle(e);
+				if (i < 0) {
+					break;
+				}
+				e.kind[i] = P_HELIX;
+				e.px[i] = 0.35F + rand() * 0.55F;     // radius
+				e.py[i] = rand() * 0.4F;              // start height above feet
+				e.pz[i] = rand() * Mth.TWO_PI;        // start angle
+				e.vx[i] = 7.0F + rand() * 6.0F;       // angular travel over lifetime
+				e.vy[i] = 1.6F + rand() * 1.6F;       // rise over lifetime
+				e.maxLife[i] = 0.6F + rand() * 0.5F;
+				e.life[i] = e.maxLife[i];
+				e.size[i] = 0.06F + rand() * 0.08F;
+			}
+		}
+		if (!e.burstDone && t >= VX_POP) {
+			e.burstDone = true;
+			if (sound) {
+				play(mc, e.x, e.y + 1.5, e.z, SoundEvents.FIREWORK_ROCKET_BLAST, 0.6F, 1.6F);
+			}
+			if (particles) {
+				spawnBallistic(e, P_BURST, 24, 1.4F + 1.4F, 2.5F, 5.0F, 0.35F, 0.7F, 0.06F, 0.1F);
+			}
+		}
+	}
+
+	private static void buildVortex(Effect e, float t, int color, Vec3 cam) {
+		float rx = (float) (e.x - cam.x);
+		float ry = (float) (e.y - cam.y);
+		float rz = (float) (e.z - cam.z);
+		float open = easeOutCubic(Mth.clamp(t / 0.2F, 0.0F, 1.0F));
+		float close = t < VX_POP ? 1.0F : 1.0F - easeInCubic(Mth.clamp((t - VX_POP) / 0.12F, 0.0F, 1.0F));
+		float vis = open * close;
+		if (vis > 0.01F) {
+			int bright = lerpColor(color, 0xFFFFFFFF, 0.45F);
+			// Funnel: stacked spinning rings that widen with height
+			int rings = 7;
+			for (int i = 0; i < rings; i++) {
+				float h = (float) i / (rings - 1);
+				float y = ry + 0.05F + h * 2.9F;
+				float r = (0.35F + 1.15F * h * h) * open;
+				float spin = timeSec * (7.0F - h * 3.0F) + i * 0.9F;
+				float a = vis * (0.75F - 0.4F * h);
+				flatRing(rx, y, rz, r * 0.72F, r, 0.08F * Mth.sin(timeSec * 3.0F + i), withAlpha(bright, a), withAlpha(color, 0.0F), spin, 28);
+			}
+			billboard(rx, ry + 1.2F, rz, 3.2F * open, withAlpha(color, 0.22F * vis));
+		}
+		if (t >= VX_POP) {
+			float k = Mth.clamp((t - VX_POP) / (1.0F - VX_POP + 0.15F), 0.0F, 1.0F);
+			billboard(rx, ry + 2.8F, rz, 0.6F + 3.4F * easeOutCubic(k), withAlpha(0xFFFFFFFF, 0.85F * (1.0F - k)));
+			billboard(rx, ry + 2.8F, rz, 1.2F + 4.4F * easeOutCubic(k), withAlpha(color, 0.5F * (1.0F - k)));
+		}
+	}
+
+	// ───────────────────────────── Shared spawners ─────────────────────────────
+
+	/** Radial ballistic burst from the body (sparks / droplets / bursts). */
+	private static void spawnBallistic(Effect e, byte kind, int count, float originY, float minSpeed, float maxSpeed,
+									   float minLife, float maxLife, float minSize, float maxSize) {
+		for (int n = 0; n < count; n++) {
+			int i = allocParticle(e);
+			if (i < 0) {
+				return;
+			}
+			float th = rand() * Mth.TWO_PI;
+			float ph = 0.15F + rand() * 1.1F; // mostly upward
+			float sp = minSpeed + rand() * (maxSpeed - minSpeed);
+			e.kind[i] = kind;
+			e.px[i] = (float) e.x + Mth.cos(th) * 0.15F;
+			e.py[i] = (float) e.y + originY + (rand() - 0.5F) * 0.4F;
+			e.pz[i] = (float) e.z + Mth.sin(th) * 0.15F;
+			e.vx[i] = Mth.cos(th) * Mth.cos(ph) * sp;
+			e.vy[i] = Mth.sin(ph) * sp;
+			e.vz[i] = Mth.sin(th) * Mth.cos(ph) * sp;
+			e.maxLife[i] = minLife + rand() * (maxLife - minLife);
+			e.life[i] = e.maxLife[i];
+			e.size[i] = minSize + rand() * (maxSize - minSize);
+		}
+	}
+
 	// ───────────────────────────── Particles ─────────────────────────────
 
 	private static int allocParticle(Effect e) {
@@ -644,6 +1155,36 @@ public final class DeathCloneManager {
 				e.px[i] += e.vx[i] * dt;
 				e.py[i] += e.vy[i] * dt;
 				e.pz[i] += e.vz[i] * dt;
+			} else if (e.kind[i] == P_SPARK || e.kind[i] == P_BLOOD) {
+				float groundY = (float) e.y + 0.02F;
+				float drag = (float) Math.exp(-0.9F * dt);
+				e.vx[i] *= drag;
+				e.vz[i] *= drag;
+				e.vy[i] -= 14.0F * dt;
+				e.px[i] += e.vx[i] * dt;
+				e.py[i] += e.vy[i] * dt;
+				e.pz[i] += e.vz[i] * dt;
+				if (e.py[i] < groundY) {
+					e.py[i] = groundY;
+					if (e.kind[i] == P_SPARK && e.vy[i] < -1.0F) {
+						e.vy[i] *= -0.35F;
+						e.vx[i] *= 0.6F;
+						e.vz[i] *= 0.6F;
+					} else {
+						// droplets stick to the ground
+						e.vx[i] = 0.0F;
+						e.vy[i] = 0.0F;
+						e.vz[i] = 0.0F;
+					}
+				}
+			} else if (e.kind[i] == P_SMOKE) {
+				float drag = (float) Math.exp(-2.4F * dt);
+				e.vx[i] *= drag;
+				e.vz[i] *= drag;
+				e.vy[i] = e.vy[i] * drag + 0.35F * dt;
+				e.px[i] += e.vx[i] * dt;
+				e.py[i] += e.vy[i] * dt;
+				e.pz[i] += e.vz[i] * dt;
 			}
 			i++;
 		}
@@ -662,14 +1203,31 @@ public final class DeathCloneManager {
 				x = (float) (e.cx + Mth.cos(ang) * r - cam.x);
 				y = (float) (e.cy + e.py[i] * (1.0F - k) - cam.y);
 				z = (float) (e.cz + Mth.sin(ang) * r - cam.z);
+			} else if (e.kind[i] == P_HELIX) {
+				float ang = e.pz[i] + e.vx[i] * f;
+				float r = e.px[i] * (1.0F + 0.6F * f);
+				x = (float) (e.x + Mth.cos(ang) * r - cam.x);
+				y = (float) (e.y + e.py[i] + e.vy[i] * f - cam.y);
+				z = (float) (e.z + Mth.sin(ang) * r - cam.z);
 			} else {
 				x = (float) (e.px[i] - cam.x);
 				y = (float) (e.py[i] - cam.y);
 				z = (float) (e.pz[i] - cam.z);
 			}
 			float a = Mth.sin((float) Math.PI * f);
-			if (e.kind[i] == P_BURST) {
+			if (e.kind[i] == P_BURST || e.kind[i] == P_SPARK) {
 				a = 1.0F - f;
+			}
+			if (e.kind[i] == P_BLOOD) {
+				float fade = f < 0.7F ? 1.0F : 1.0F - (f - 0.7F) / 0.3F;
+				int shade = lerpColor(BLOOD_DARK, BLOOD_BRIGHT, (i * 0.37F) % 1.0F);
+				softBillboard(x, y, z, e.size[i] * 2.2F, withAlpha(shade, 0.92F * fade));
+				continue;
+			}
+			if (e.kind[i] == P_SMOKE) {
+				float grow = 1.0F + 2.2F * f;
+				softBillboard(x, y, z, e.size[i] * grow, withAlpha(0xFF2A2A30, 0.42F * (1.0F - f) * Math.min(1.0F, f * 6.0F)));
+				continue;
 			}
 			float sz = e.size[i] * (e.kind[i] == P_SPIRAL ? (1.0F - 0.6F * f) : 1.0F);
 			billboard(x, y, z, sz * 3.2F, withAlpha(color, 0.55F * a));
@@ -760,6 +1318,74 @@ public final class DeathCloneManager {
 				ox1, oy1, oz1, 0.5F, 0.5F, c1,
 				ix1, iy1, iz1, 0.5F, 0.5F, k1);
 		}
+	}
+
+	/** Camera-facing soft sprite in the alpha-blended {@link #SOFT} mesh (blood, smoke). */
+	private static void softBillboard(float cx, float cy, float cz, float size, int color) {
+		if ((color >>> 24) == 0) {
+			return;
+		}
+		float dl = Mth.sqrt(cx * cx + cy * cy + cz * cz);
+		if (dl < 1.0E-4F) {
+			return;
+		}
+		float vx = -cx / dl, vy = -cy / dl, vz = -cz / dl;
+		float ux = 0.0F, uy = 1.0F, uz = 0.0F;
+		if (Math.abs(vy) > 0.97F) {
+			ux = 1.0F;
+			uy = 0.0F;
+		}
+		float sx = uy * vz - uz * vy, sy = uz * vx - ux * vz, sz = ux * vy - uy * vx;
+		float sl = Mth.sqrt(sx * sx + sy * sy + sz * sz);
+		sx /= sl;
+		sy /= sl;
+		sz /= sl;
+		float qx = vy * sz - vz * sy, qy = vz * sx - vx * sz, qz = vx * sy - vy * sx;
+		float h = size * 0.5F;
+		SOFT.quad(
+			cx - sx * h - qx * h, cy - sy * h - qy * h, cz - sz * h - qz * h, 0.0F, 1.0F, color,
+			cx + sx * h - qx * h, cy + sy * h - qy * h, cz + sz * h - qz * h, 1.0F, 1.0F, color,
+			cx + sx * h + qx * h, cy + sy * h + qy * h, cz + sz * h + qz * h, 1.0F, 0.0F, color,
+			cx - sx * h + qx * h, cy - sy * h + qy * h, cz - sz * h + qz * h, 0.0F, 0.0F, color);
+	}
+
+	/** Horizontal soft decal on the ground (scorch marks, blood splat). */
+	private static void softDisc(float cx, float cy, float cz, float radius, int color) {
+		if ((color >>> 24) == 0) {
+			return;
+		}
+		SOFT.quad(
+			cx - radius, cy, cz - radius, 0.0F, 0.0F, color,
+			cx - radius, cy, cz + radius, 0.0F, 1.0F, color,
+			cx + radius, cy, cz + radius, 1.0F, 1.0F, color,
+			cx + radius, cy, cz - radius, 1.0F, 0.0F, color);
+	}
+
+	/** Camera-facing glowing segment (lightning bolt / tether); V across samples the glow texture's centre column. */
+	private static void beam(float x0, float y0, float z0, float x1, float y1, float z1, float width, int color) {
+		if ((color >>> 24) == 0) {
+			return;
+		}
+		float tx = x1 - x0, ty = y1 - y0, tz = z1 - z0;
+		float mx = (x0 + x1) * 0.5F, my = (y0 + y1) * 0.5F, mz = (z0 + z1) * 0.5F;
+		float sx = ty * -mz - tz * -my, sy = tz * -mx - tx * -mz, sz = tx * -my - ty * -mx;
+		float sl = Mth.sqrt(sx * sx + sy * sy + sz * sz);
+		if (sl < 1.0E-6F) {
+			return;
+		}
+		float h = width * 0.5F / sl;
+		sx *= h;
+		sy *= h;
+		sz *= h;
+		// Extend slightly past both ends so consecutive segments overlap without gaps
+		float tl = Mth.sqrt(tx * tx + ty * ty + tz * tz);
+		float ext = tl > 1.0E-5F ? width * 0.35F / tl : 0.0F;
+		float ex = tx * ext, ey = ty * ext, ez = tz * ext;
+		ADDITIVE.quad(
+			x0 - ex - sx, y0 - ey - sy, z0 - ez - sz, 0.5F, 0.0F, color,
+			x0 - ex + sx, y0 - ey + sy, z0 - ez + sz, 0.5F, 1.0F, color,
+			x1 + ex + sx, y1 + ey + sy, z1 + ez + sz, 0.5F, 1.0F, color,
+			x1 + ex - sx, y1 + ey - sy, z1 + ez - sz, 0.5F, 0.0F, color);
 	}
 
 	/** Dark UV sphere for the singularity. */

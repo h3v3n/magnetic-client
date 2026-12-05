@@ -1,40 +1,11 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none">
-  <defs>
-    <radialGradient id="bhGlow" cx="50%" cy="50%" r="50%">
-      <stop offset="28%" stop-color="#09090b" stop-opacity="0"/>
-      <stop offset="48%" stop-color="#f4f4f5" stop-opacity="0.22"/>
-      <stop offset="72%" stop-color="#a1a1aa" stop-opacity="0.08"/>
-      <stop offset="100%" stop-color="#09090b" stop-opacity="0"/>
-    </radialGradient>
-    <linearGradient id="diskGrad" x1="10" y1="78" x2="118" y2="50" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#71717a" stop-opacity="0.2"/>
-      <stop offset="28%" stop-color="#e4e4e7" stop-opacity="0.95"/>
-      <stop offset="50%" stop-color="#ffffff" stop-opacity="1"/>
-      <stop offset="72%" stop-color="#d4d4d8" stop-opacity="0.95"/>
-      <stop offset="100%" stop-color="#71717a" stop-opacity="0.2"/>
-    </linearGradient>
-    <linearGradient id="lensGrad" x1="64" y1="24" x2="64" y2="104" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.92"/>
-      <stop offset="50%" stop-color="#a1a1aa" stop-opacity="0.35"/>
-      <stop offset="100%" stop-color="#f4f4f5" stop-opacity="0.85"/>
-    </linearGradient>
-  </defs>
-
-  <!-- Subtle outer gravitational halo -->
-  <circle cx="64" cy="64" r="58" fill="url(#bhGlow)"/>
-
-  <!-- Gravitational lensing upper/lower photon ring -->
-  <ellipse cx="64" cy="64" rx="31" ry="31" stroke="url(#lensGrad)" stroke-width="2.5"/>
-  <path d="M 28 60 C 34 36, 94 36, 100 60" stroke="#f4f4f5" stroke-opacity="0.45" stroke-width="1.6" stroke-linecap="round"/>
-
-  <!-- Back accretion arc -->
-  <path d="M 14 73 C 24 52, 104 42, 114 55" stroke="url(#diskGrad)" stroke-width="2.2" stroke-opacity="0.38" stroke-linecap="round"/>
-
-  <!-- Event Horizon core -->
-  <circle cx="64" cy="64" r="24" fill="#09090b"/>
-  <circle cx="64" cy="64" r="24" stroke="#ffffff" stroke-opacity="0.24" stroke-width="1.2"/>
-
-  <!-- Sharp foreground accretion disk -->
-  <path d="M 11 74 C 30 92, 98 80, 117 54" stroke="url(#diskGrad)" stroke-width="4.2" stroke-linecap="round"/>
-  <path d="M 19 77 C 38 89, 92 78, 109 58" stroke="#ffffff" stroke-opacity="0.82" stroke-width="1.4" stroke-linecap="round"/>
+  <!-- Magnetic — minimalist black hole: edge-on accretion disk, lensed light arcs, photon ring, event horizon -->
+  <defs><clipPath id="ring"><circle cx="64" cy="64" r="33.5"/></clipPath></defs>
+  <path d="M4 64 A60 5.5 0 0 1 124 64" stroke="#f4f4f5" stroke-opacity="0.45" stroke-width="4" stroke-linecap="round"/>
+  <path d="M24.22 54.08 A41 41 0 0 1 103.78 54.08" stroke="#f4f4f5" stroke-width="7" stroke-linecap="round"/>
+  <path d="M28.83 79.66 A38.5 38.5 0 0 0 99.17 79.66" stroke="#f4f4f5" stroke-opacity="0.7" stroke-width="3" stroke-linecap="round"/>
+  <circle cx="64" cy="64" r="33" fill="#f4f4f5"/>
+  <circle cx="64" cy="64" r="30" fill="#050507"/>
+  <path d="M4 64 A60 5.5 0 0 0 124 64" stroke="#050507" stroke-width="10" clip-path="url(#ring)"/>
+  <path d="M4 64 A60 5.5 0 0 0 124 64" stroke="#f4f4f5" stroke-width="4" stroke-linecap="round"/>
 </svg>

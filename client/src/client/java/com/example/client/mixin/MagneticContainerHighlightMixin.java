@@ -17,8 +17,8 @@ import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 /**
- * Replaces vanilla slot hover square with a smooth 180 ms Hyprland-animated
- * Obsidian Minimalist rounded highlight.
+ * Replaces the vanilla slot hover square with a smooth 180 ms animated rounded accent highlight that
+ * matches the 18×18 slot frames of the Modern Inventory (and vanilla's own 18×18 slot cells).
  */
 @Mixin(value = AbstractContainerScreen.class, priority = 1100)
 public abstract class MagneticContainerHighlightMixin {
@@ -53,9 +53,10 @@ public abstract class MagneticContainerHighlightMixin {
 				this.magnetic$slotY.setTarget(this.hoveredSlot.y);
 			}
 			int accent = MagneticTheme.resolveAccentColor(LauncherBridge.getCachedState());
-			Render2D.drawRoundedPanel(graphics, this.magnetic$slotX.get(), this.magnetic$slotY.get(),
-				16.0F, 16.0F, 5.0F,
-				MagneticTheme.withAlpha(accent, 48), MagneticTheme.withAlpha(accent, 195));
+			// Same 18×18 / 4.5 px frame as the Modern Inventory slot wells, so the highlight sits exactly on them
+			Render2D.drawRoundedPanel(graphics, this.magnetic$slotX.get() - 1.0F, this.magnetic$slotY.get() - 1.0F,
+				18.0F, 18.0F, 4.5F,
+				MagneticTheme.withAlpha(accent, 52), MagneticTheme.withAlpha(accent, 200));
 		} else {
 			this.magnetic$hadHover = false;
 		}

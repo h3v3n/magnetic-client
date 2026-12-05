@@ -210,31 +210,15 @@ public class CosmeticaFeatureRenderer extends RenderLayer<AvatarRenderState, Pla
 	}
 
 	/**
-	 * Renders a 4-segment articulated cape mapped to the standard 64x32 cape atlas.
+	 * Renders a 4-segment articulated wavy cape (see {@link CapePhysics}) mapped to the standard 64x32 cape atlas.
 	 */
 	private static void renderVanillaAtlasCape(PoseStack poseStack, SubmitNodeCollector collector, int lightCoords,
 											   AvatarRenderState state, ModelPart bodyBone, Identifier capeTex) {
-		float speed = Mth.clamp(state.walkAnimationSpeed, 0.0F, 1.25F);
-		// Constant angular frequency prevents phase jumps when speed changes
-		float wavePhase = state.ageInTicks * 0.14F;
-
-		float baseLeanDeg = 6.0F + Mth.clamp(state.capeLean, 0.0F, 90.0F) * 0.42F + Mth.clamp(state.capeFlap, -4.0F, 22.0F) * 0.40F + speed * 14.0F;
-		if (state.isCrouching) {
-			baseLeanDeg += 14.0F;
-		}
-		baseLeanDeg = Mth.clamp(baseLeanDeg, 5.0F, 68.0F);
-
-		float waveAmpDeg = 1.2F + speed * 3.8F;
-
-		float seg0X = baseLeanDeg + Mth.sin(wavePhase) * (waveAmpDeg * 0.35F);
-		float seg0Y = state.capeLean2 * 0.25F;
-		float seg0Z = state.capeLean2 * 0.35F;
-		float[] segX = {
-			seg0X,
-			Mth.sin(wavePhase - 0.85F) * (waveAmpDeg * 0.75F) + speed * 3.2F,
-			Mth.sin(wavePhase - 1.70F) * (waveAmpDeg * 0.90F) + speed * 2.8F,
-			Mth.sin(wavePhase - 2.55F) * (waveAmpDeg * 1.05F) + speed * 2.4F
-		};
+		// Spring-damper cloth simulation (speed, falling, sneaking, elytra and wind aware)
+		CapePhysics.Pose cape = CapePhysics.solve(state);
+		float seg0Y = cape.rootYaw;
+		float seg0Z = cape.rootRoll;
+		float[] segX = {cape.bend[0], cape.bend[1], cape.bend[2], cape.bend[3]};
 
 		poseStack.pushPose();
 		bodyBone.translateAndRotate(poseStack);

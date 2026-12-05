@@ -104,6 +104,8 @@ public class MagneticButton {
 		}
 
 		Render2D.drawRoundedBlurPanel(graphics, this.x, this.y, this.width, this.height, this.radius, fillColor, borderColor);
+		Render2D.drawCursorRevealGlow(graphics, this.x, this.y, this.width, this.height, this.radius,
+			virtualMouseX, virtualMouseY, (0.4F + 0.65F * this.hoverProgress) * this.alpha);
 
 		SmoothFontRenderer font = SmoothFontRenderer.bold();
 		float cx = this.x + this.width * 0.5F;
