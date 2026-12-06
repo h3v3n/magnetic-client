@@ -24,8 +24,8 @@ public final class CapePhysics {
 
 	private static final float STEP = 1.0F / 120.0F;
 	private static final float[] STIFFNESS = {140.0F, 95.0F, 72.0F, 58.0F};
-	private static final float DAMPING_RATIO = 0.62F;
-	private static final float MAX_BEND = 32.0F;
+	private static final float DAMPING_RATIO = 0.5F;
+	private static final float MAX_BEND = 38.0F;
 	private static final long STALE_NS = 5_000_000_000L;
 
 	private static final Map<Integer, Sim> SIMS = new HashMap<>();
@@ -46,6 +46,11 @@ public final class CapePhysics {
 		final float[] vel = new float[SEGMENTS];
 		final Pose pose = new Pose();
 		float roll, rollVel;
+		float yaw, yawVel;
+		float lastBodyRot = Float.NaN;
+		float turnRate;
+		float lastSpeed;
+		float lastVert;
 		float time;
 		float accumulator;
 		long lastNs;
@@ -79,12 +84,21 @@ public final class CapePhysics {
 		float fall = Mth.clamp((-vertVel - 0.25F) / 1.1F, 0.0F, 1.0F);
 		float rise = Mth.clamp((vertVel - 0.1F) / 0.5F, 0.0F, 1.0F);
 
-		float base = 6.0F
-			+ Mth.clamp(state.capeLean, 0.0F, 90.0F) * 0.38F
-			+ Mth.clamp(state.capeFlap, -4.0F, 22.0F) * 0.30F
-			+ speed * 16.0F
-			+ fall * 46.0F
-			- rise * 4.0F;
+		// Body yaw rate (deg/s, smoothed) → the cape swings sideways and lags on sharp turns
+		if (dt > 0.0F) {
+			float turn = Float.isNaN(sim.lastBodyRot) ? 0.0F : Mth.wrapDegrees(state.bodyRot - sim.lastBodyRot) / dt;
+			sim.turnRate += (Mth.clamp(turn, -900.0F, 900.0F) - sim.turnRate) * Mth.clamp(dt * 14.0F, 0.0F, 1.0F);
+		}
+		sim.lastBodyRot = state.bodyRot;
+		float turnK = Mth.clamp(Math.abs(sim.turnRate) / 360.0F, 0.0F, 1.0F);
+
+		float base = 7.0F
+			+ Mth.clamp(state.capeLean, 0.0F, 90.0F) * 0.5F
+			+ Mth.clamp(state.capeFlap, -4.0F, 22.0F) * 0.42F
+			+ speed * 24.0F
+			+ fall * 55.0F
+			- rise * 6.0F
+			+ turnK * 9.0F;
 		if (state.isCrouching) {
 			base += 14.0F;
 		}
@@ -95,8 +109,9 @@ public final class CapePhysics {
 
 		// Lower cloth hangs more vertically at rest and streams out with speed / falling
 		float droop = 0.32F * (1.0F - Mth.clamp(speed + fall, 0.0F, 1.0F));
-		float amp = 1.4F + speed * 6.0F + fall * 9.0F + (state.isFallFlying ? 5.0F : 0.0F);
-		float freq = 1.0F + speed * 1.6F + fall * 2.2F;
+		// Ambient ripple never fully stops (even standing still) and grows a lot with speed / falling / turning
+		float amp = 2.4F + speed * 9.5F + fall * 12.0F + turnK * 5.0F + (state.isFallFlying ? 6.0F : 0.0F);
+		float freq = 1.1F + speed * 2.1F + fall * 2.6F + turnK * 0.8F;
 
 		if (!sim.initialized) {
 			for (int i = 0; i < SEGMENTS; i++) {
@@ -106,13 +121,31 @@ public final class CapePhysics {
 			sim.initialized = true;
 		}
 
+		// ── Impulses: sprint bursts kick the cloth up, jumps drop it, landings flick it ──
+		if (sim.initialized && dt > 0.0F) {
+			float accel = speed - sim.lastSpeed;
+			if (accel > 0.04F) {
+				for (int i = 0; i < SEGMENTS; i++) {
+					sim.vel[i] += accel * (260.0F + 90.0F * i);
+				}
+			}
+			float dvy = vertVel - sim.lastVert;
+			if (Math.abs(dvy) > 0.08F) {
+				for (int i = 0; i < SEGMENTS; i++) {
+					sim.vel[i] += -dvy * (190.0F + 70.0F * i);
+				}
+			}
+		}
+		sim.lastSpeed = speed;
+		sim.lastVert = vertVel;
+
 		// ── Fixed-step integration ──
 		sim.accumulator = Math.min(sim.accumulator + dt, 0.05F);
 		while (sim.accumulator >= STEP) {
 			sim.accumulator -= STEP;
 			sim.time += STEP * freq;
 			for (int i = 0; i < SEGMENTS; i++) {
-				float wave = wind(sim.time - i * 0.85F, i) * amp * (0.35F + 0.28F * i);
+				float wave = wind(sim.time - i * 0.85F, i) * amp * (0.4F + 0.34F * i);
 				float target = base * (1.0F - droop * i / (SEGMENTS - 1)) + wave;
 				if (i > 0) {
 					// Coupling: each segment is dragged by its parent → waves propagate down the cloth
@@ -125,10 +158,17 @@ public final class CapePhysics {
 				sim.ang[i] += sim.vel[i] * STEP;
 			}
 			// Side roll from strafing + a touch of wind
-			float rollTarget = state.capeLean2 * 0.35F + wind(sim.time * 0.7F + 3.1F, 4) * amp * 0.12F;
+			float rollTarget = state.capeLean2 * 0.6F
+				- Mth.clamp(sim.turnRate * 0.045F, -26.0F, 26.0F)
+				+ wind(sim.time * 0.7F + 3.1F, 4) * amp * 0.16F;
 			float rk = 60.0F;
 			sim.rollVel += (rk * (rollTarget - sim.roll) - 2.0F * Mth.sqrt(rk) * 0.8F * sim.rollVel) * STEP;
 			sim.roll += sim.rollVel * STEP;
+			// Yaw inertia: the cloth trails the body when it turns, then springs back
+			float yawTarget = state.capeLean2 * 0.4F - Mth.clamp(sim.turnRate * 0.03F, -18.0F, 18.0F);
+			float yk = 70.0F;
+			sim.yawVel += (yk * (yawTarget - sim.yaw) - 2.0F * Mth.sqrt(yk) * 0.55F * sim.yawVel) * STEP;
+			sim.yaw += sim.yawVel * STEP;
 			constrain(sim);
 		}
 
@@ -138,7 +178,7 @@ public final class CapePhysics {
 			out.bend[i] = sim.ang[i] - sim.ang[i - 1];
 		}
 		out.rootRoll = sim.roll;
-		out.rootYaw = state.capeLean2 * 0.25F;
+		out.rootYaw = sim.yaw;
 		return out;
 	}
 

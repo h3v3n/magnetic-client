@@ -33,7 +33,7 @@ import java.util.Locale;
  * - #25 Waypoints (3D beacon beams & distance billboard labels)
  * - #26 Loot Beams (rarity-colored vertical beams on dropped items)
  * - #27 Hitboxes (custom boxes & eye sight lines without F3 clutter)
- * - #28 Block Highlight (180 ms Hyprland smooth-interpolated fill & outline)
+ * - #28 Block Highlight (separate outline / fill opacity; Static, Breathing, Wave, Smooth Glide, Corner Brackets)
  * - #15 TNT Countdown 3D floating timer label
  */
 public final class WorldVisualRenderer {
@@ -76,8 +76,10 @@ public final class WorldVisualRenderer {
 			bhMaxZ = new MotionEngine.TimedValue((float) targetBox.maxZ);
 		}
 
+		migrateBlockHighlight(cfg);
+		String style = cfg.blockHighlightStyle == null ? "STATIC" : cfg.blockHighlightStyle;
 		AABB drawBox;
-		if (cfg.blockHighlightSmooth) {
+		if ("SMOOTH_GLIDE".equals(style)) {
 			if (lastHighlightPos == null || lastHighlightPos.distSqr(outlineState.pos()) > 64.0) {
 				bhMinX.snap((float) targetBox.minX);
 				bhMinY.snap((float) targetBox.minY);
@@ -96,18 +98,149 @@ public final class WorldVisualRenderer {
 			lastHighlightPos = outlineState.pos();
 			drawBox = new AABB(bhMinX.get(), bhMinY.get(), bhMinZ.get(), bhMaxX.get(), bhMaxY.get(), bhMaxZ.get());
 		} else {
-			lastHighlightPos = outlineState.pos();
+			lastHighlightPos = null; // next Smooth Glide activation starts snapped
 			drawBox = targetBox;
 		}
 
-		int stroke = cfg.blockHighlightOutline ? (0xFF000000 | (cfg.blockHighlightOutlineColor & 0x00FFFFFF)) : 0;
-		int fill = cfg.blockHighlightFill ? cfg.blockHighlightFillColor : 0;
-		if ((fill >>> 24) == 0 && cfg.blockHighlightFill) {
-			fill = 0x3D000000 | (cfg.blockHighlightFillColor & 0x00FFFFFF);
-		}
+		float outlineA = Mth.clamp(cfg.blockHighlightOutlineOpacity, 0.0F, 1.0F);
+		float fillA = Mth.clamp(cfg.blockHighlightFillOpacity, 0.0F, 1.0F);
+		int strokeRgb = cfg.blockHighlightOutlineColor & 0x00FFFFFF;
+		int fillRgb = cfg.blockHighlightFillColor & 0x00FFFFFF;
 		float lw = Mth.clamp(cfg.blockHighlightLineWidth, 1.0F, 6.0F);
-		Gizmos.cuboid(drawBox, GizmoStyle.strokeAndFill(stroke, lw, fill));
+		float time = (System.nanoTime() % 3_600_000_000_000L) / 1.0E9F;
+
+		switch (style) {
+			case "BREATHING" -> {
+				float k = 0.5F + 0.5F * Mth.sin(time * Mth.TWO_PI * 0.75F);
+				float pulse = 0.45F + 0.55F * k;
+				drawStaticBox(drawBox, strokeRgb, outlineA * pulse, fillRgb, fillA * (0.55F + 0.45F * k), lw * (0.85F + 0.3F * k));
+				// Soft glow shell that swells with the breath
+				if (outlineA > 0.0F) {
+					AABB glow = drawBox.inflate(0.006 + 0.014 * k);
+					Gizmos.cuboid(glow, GizmoStyle.stroke(argb(outlineA * 0.32F * k, strokeRgb), lw * 2.2F));
+				}
+			}
+			case "WAVE" -> drawWaveBox(drawBox, strokeRgb, outlineA, fillRgb, fillA, lw, time);
+			case "CORNER_BRACKETS" -> {
+				if (fillA > 0.0F) {
+					Gizmos.cuboid(drawBox, GizmoStyle.fill(argb(fillA, fillRgb)));
+				}
+				if (outlineA > 0.0F) {
+					drawCornerBrackets(drawBox, argb(outlineA, strokeRgb), lw * 1.15F);
+				}
+			}
+			default -> drawStaticBox(drawBox, strokeRgb, outlineA, fillRgb, fillA, lw); // STATIC, SMOOTH_GLIDE
+		}
 		return false; // Replace vanilla outline cleanly
+	}
+
+	/** One-time conversion of the pre-Style toggles (Face Fill / Edge Outline / Smooth) to opacity + style. */
+	private static void migrateBlockHighlight(MagneticModules.ConfigData cfg) {
+		if (cfg.blockHighlightMigrated) {
+			return;
+		}
+		int legacyFillAlpha = (cfg.blockHighlightFillColor >>> 24) & 0xFF;
+		if (legacyFillAlpha > 0) {
+			cfg.blockHighlightFillOpacity = legacyFillAlpha / 255.0F;
+		}
+		if (!cfg.blockHighlightFill) {
+			cfg.blockHighlightFillOpacity = 0.0F;
+		}
+		if (!cfg.blockHighlightOutline) {
+			cfg.blockHighlightOutlineOpacity = 0.0F;
+		}
+		if (!cfg.blockHighlightSmooth && "SMOOTH_GLIDE".equals(cfg.blockHighlightStyle)) {
+			cfg.blockHighlightStyle = "STATIC";
+		}
+		cfg.blockHighlightMigrated = true;
+		MagneticModules.save();
+	}
+
+	private static int argb(float alpha, int rgb) {
+		return (Mth.clamp(Math.round(alpha * 255.0F), 0, 255) << 24) | (rgb & 0x00FFFFFF);
+	}
+
+	private static void drawStaticBox(AABB box, int strokeRgb, float outlineA, int fillRgb, float fillA, float lw) {
+		int stroke = argb(outlineA, strokeRgb);
+		int fill = argb(fillA, fillRgb);
+		boolean hasStroke = (stroke >>> 24) != 0;
+		boolean hasFill = (fill >>> 24) != 0;
+		if (hasStroke && hasFill) {
+			Gizmos.cuboid(box, GizmoStyle.strokeAndFill(stroke, lw, fill));
+		} else if (hasStroke) {
+			Gizmos.cuboid(box, GizmoStyle.stroke(stroke, lw));
+		} else if (hasFill) {
+			Gizmos.cuboid(box, GizmoStyle.fill(fill));
+		}
+	}
+
+	/** Phase of the travelling wave at a normalised box point: bottom → top with a diagonal skew. */
+	private static float wave(double nx, double ny, double nz, float time) {
+		double phase = ny + 0.35 * (nx + nz) - time * 0.9;
+		float s = 0.5F + 0.5F * Mth.sin((float) (phase * Mth.TWO_PI));
+		return 0.22F + 0.78F * s * s;
+	}
+
+	private static void drawWaveBox(AABB b, int strokeRgb, float outlineA, int fillRgb, float fillA, float lw, float time) {
+		final int n = 8;
+		double x0 = b.minX, y0 = b.minY, z0 = b.minZ, x1 = b.maxX, y1 = b.maxY, z1 = b.maxZ;
+		if (fillA > 0.0F) {
+			// Side faces: horizontal strips (bottom → top)
+			for (int i = 0; i < n; i++) {
+				double ya = Mth.lerp((double) i / n, y0, y1), yb = Mth.lerp((double) (i + 1) / n, y0, y1);
+				double ny = (i + 0.5) / n;
+				waveRect(new Vec3(x0, ya, z0), new Vec3(x1, ya, z0), new Vec3(x1, yb, z0), new Vec3(x0, yb, z0), fillRgb, fillA * wave(0.5, ny, 0.0, time));
+				waveRect(new Vec3(x0, ya, z1), new Vec3(x1, ya, z1), new Vec3(x1, yb, z1), new Vec3(x0, yb, z1), fillRgb, fillA * wave(0.5, ny, 1.0, time));
+				waveRect(new Vec3(x0, ya, z0), new Vec3(x0, ya, z1), new Vec3(x0, yb, z1), new Vec3(x0, yb, z0), fillRgb, fillA * wave(0.0, ny, 0.5, time));
+				waveRect(new Vec3(x1, ya, z0), new Vec3(x1, ya, z1), new Vec3(x1, yb, z1), new Vec3(x1, yb, z0), fillRgb, fillA * wave(1.0, ny, 0.5, time));
+			}
+			// Top / bottom faces: strips along X so the diagonal skew keeps travelling across them
+			for (int i = 0; i < n; i++) {
+				double xa = Mth.lerp((double) i / n, x0, x1), xb = Mth.lerp((double) (i + 1) / n, x0, x1);
+				double nx = (i + 0.5) / n;
+				waveRect(new Vec3(xa, y0, z0), new Vec3(xb, y0, z0), new Vec3(xb, y0, z1), new Vec3(xa, y0, z1), fillRgb, fillA * wave(nx, 0.0, 0.5, time));
+				waveRect(new Vec3(xa, y1, z0), new Vec3(xb, y1, z0), new Vec3(xb, y1, z1), new Vec3(xa, y1, z1), fillRgb, fillA * wave(nx, 1.0, 0.5, time));
+			}
+		}
+		if (outlineA > 0.0F) {
+			double[][] corners = {{0, 0, 0}, {1, 0, 0}, {1, 0, 1}, {0, 0, 1}, {0, 1, 0}, {1, 1, 0}, {1, 1, 1}, {0, 1, 1}};
+			int[][] edges = {{0, 1}, {1, 2}, {2, 3}, {3, 0}, {4, 5}, {5, 6}, {6, 7}, {7, 4}, {0, 4}, {1, 5}, {2, 6}, {3, 7}};
+			for (int[] e : edges) {
+				double[] a = corners[e[0]], c = corners[e[1]];
+				for (int i = 0; i < n; i++) {
+					double ta = (double) i / n, tb = (double) (i + 1) / n, tm = (i + 0.5) / n;
+					double nx = Mth.lerp(tm, a[0], c[0]), ny = Mth.lerp(tm, a[1], c[1]), nz = Mth.lerp(tm, a[2], c[2]);
+					Vec3 pa = new Vec3(Mth.lerp(Mth.lerp(ta, a[0], c[0]), x0, x1), Mth.lerp(Mth.lerp(ta, a[1], c[1]), y0, y1), Mth.lerp(Mth.lerp(ta, a[2], c[2]), z0, z1));
+					Vec3 pb = new Vec3(Mth.lerp(Mth.lerp(tb, a[0], c[0]), x0, x1), Mth.lerp(Mth.lerp(tb, a[1], c[1]), y0, y1), Mth.lerp(Mth.lerp(tb, a[2], c[2]), z0, z1));
+					int col = argb(outlineA * wave(nx, ny, nz, time), strokeRgb);
+					if ((col >>> 24) != 0) {
+						Gizmos.line(pa, pb, col, lw);
+					}
+				}
+			}
+		}
+	}
+
+	private static void waveRect(Vec3 a, Vec3 b, Vec3 c, Vec3 d, int rgb, float alpha) {
+		int col = argb(alpha, rgb);
+		if ((col >>> 24) != 0) {
+			Gizmos.rect(a, b, c, d, GizmoStyle.fill(col));
+		}
+	}
+
+	/** Tactical corner brackets: three short strokes from each of the 8 vertices along its edges. */
+	private static void drawCornerBrackets(AABB b, int color, float lw) {
+		double lx = Math.min(0.25, b.getXsize() * 0.3);
+		double ly = Math.min(0.25, b.getYsize() * 0.3);
+		double lz = Math.min(0.25, b.getZsize() * 0.3);
+		for (int i = 0; i < 8; i++) {
+			boolean hx = (i & 1) != 0, hy = (i & 2) != 0, hz = (i & 4) != 0;
+			double x = hx ? b.maxX : b.minX, y = hy ? b.maxY : b.minY, z = hz ? b.maxZ : b.minZ;
+			Vec3 p = new Vec3(x, y, z);
+			Gizmos.line(p, new Vec3(x + (hx ? -lx : lx), y, z), color, lw);
+			Gizmos.line(p, new Vec3(x, y + (hy ? -ly : ly), z), color, lw);
+			Gizmos.line(p, new Vec3(x, y, z + (hz ? -lz : lz)), color, lw);
+		}
 	}
 
 	private static void onBeforeGizmos(LevelRenderContext ctx) {

@@ -96,17 +96,24 @@ public final class MotionEngine {
 		private float targetVal;
 		private long startNanos;
 		private boolean initialized = false;
+		private final long durationNanos;
 
 		public TimedValue(float initial) {
+			this(initial, DURATION_NANOS);
+		}
+
+		/** Same Hyprland curve with a custom duration (e.g. 90 ms for snappy PvP selectors). */
+		public TimedValue(float initial, long durationNanos) {
+			this.durationNanos = Math.max(1L, durationNanos);
 			this.startVal = initial;
 			this.targetVal = initial;
-			this.startNanos = System.nanoTime() - DURATION_NANOS;
+			this.startNanos = System.nanoTime() - this.durationNanos;
 		}
 
 		public void snap(float value) {
 			this.startVal = value;
 			this.targetVal = value;
-			this.startNanos = System.nanoTime() - DURATION_NANOS;
+			this.startNanos = System.nanoTime() - this.durationNanos;
 			this.initialized = true;
 		}
 
@@ -137,11 +144,11 @@ public final class MotionEngine {
 
 		public float rawProgress() {
 			long elapsed = System.nanoTime() - this.startNanos;
-			return Mth.clamp((float) elapsed / (float) DURATION_NANOS, 0.0F, 1.0F);
+			return Mth.clamp((float) elapsed / (float) this.durationNanos, 0.0F, 1.0F);
 		}
 
 		public boolean isAnimating() {
-			return (System.nanoTime() - this.startNanos) < DURATION_NANOS;
+			return (System.nanoTime() - this.startNanos) < this.durationNanos;
 		}
 	}
 

@@ -116,6 +116,7 @@ public class MagneticClickGuiScreen extends Screen {
 			all,
 			SubCategory.of("Combat", "Walka",
 				MagneticModules.ModuleId.ARMOR_STATUS, MagneticModules.ModuleId.POTION_EFFECTS, MagneticModules.ModuleId.COMBO_COUNTER,
+				MagneticModules.ModuleId.REACH_DISPLAY,
 				MagneticModules.ModuleId.CPS, MagneticModules.ModuleId.KEYSTROKES, MagneticModules.ModuleId.MOUSE_STROKES,
 				MagneticModules.ModuleId.SATURATION_HUD),
 			SubCategory.of("World", "Świat",

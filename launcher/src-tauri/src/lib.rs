@@ -3,6 +3,7 @@ mod bridge;
 mod config;
 mod cosmetics;
 mod installer;
+mod instances;
 mod modrinth;
 mod panorama;
 mod runner;
@@ -36,12 +37,24 @@ pub fn run() {
             config::set_active_profile,
             config::open_profile_folder,
             config::update_profile_settings,
+            config::get_system_memory,
+            config::browse_java_binary,
             config::get_social_entries,
             config::get_social_data,
             config::add_social_entry,
             config::remove_social_entry,
             config::send_social_message,
             // Modrinth & Mods management
+            instances::list_instances,
+            instances::create_instance,
+            instances::delete_instance,
+            instances::update_instance_meta,
+            instances::duplicate_instance,
+            instances::export_instance_snapshot,
+            instances::open_exports_folder,
+            instances::toggle_mod_jar,
+            instances::open_mods_folder,
+            instances::install_modpack,
             modrinth::search_modrinth,
             modrinth::install_modrinth_project,
             modrinth::sync_default_optimization_mods,
@@ -65,6 +78,7 @@ pub fn run() {
             cosmetics::save_cosmetic_preset,
             cosmetics::delete_cosmetic_preset,
             cosmetics::list_custom_capes,
+            cosmetics::import_custom_cape,
             cosmetics::cosmetica_get_catalog,
             cosmetics::cosmetica_search,
             cosmetics::cosmetica_lookup_user,

@@ -35,6 +35,18 @@ export interface Profile {
   custom_client_jar: string | null;
   last_played?: number | null;
   renderer_backend?: "opengl" | "vulkan";
+  icon?: string | null;
+}
+
+export interface InstanceInfo extends Profile {
+  mod_count: number;
+  enabled_mod_count: number;
+  has_magnetic: boolean;
+}
+
+export interface CreateInstanceResult {
+  profile: Profile;
+  warnings: string[];
 }
 
 export interface CosmeticPreset {
@@ -267,4 +279,11 @@ export interface BridgeState {
   ui_theme: BridgeUiTheme;
   launcher_action: string | null;
   social_revision?: number;
+}
+
+export interface SystemMemoryInfo {
+  total_mb: number;
+  available_mb: number;
+  recommended_min_mb: number;
+  recommended_max_mb: number;
 }

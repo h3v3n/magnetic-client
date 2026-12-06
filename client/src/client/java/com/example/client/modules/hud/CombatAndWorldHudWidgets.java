@@ -457,6 +457,32 @@ public final class CombatAndWorldHudWidgets {
 			"COMBO", COMBO_TEXT, combo > 0 ? accent : HudGlass.VALUE);
 	}
 
+	private static final HudGlass.CachedText REACH_TEXT = new HudGlass.CachedText();
+
+	public static void renderReachDisplay(GuiGraphicsExtractor graphics, SmoothFontRenderer regular, SmoothFontRenderer bold,
+										  float sw, float sh, int globalAccent) {
+		var cfg = MagneticModules.config();
+		double reach = MagneticModules.getReach();
+		boolean preview = reach < 0.0 && HudGlass.isEditorPreview();
+		int decimals = Mth.clamp(cfg.reachDecimals, 0, 3);
+		long key = preview ? -2L : (reach < 0.0 ? -1L : Math.round(reach * 1000.0)) * 8L + decimals
+			+ ("DASH".equals(cfg.reachResetMode) ? 4L : 0L);
+		if (REACH_TEXT.stale(key, 0L)) {
+			String t;
+			if (preview) {
+				t = "2.87 " + tr("blocks", "bloku");
+			} else if (reach < 0.0) {
+				t = "DASH".equals(cfg.reachResetMode) ? "-" : String.format(java.util.Locale.ROOT, "%." + decimals + "f", 0.0) + " " + tr("blocks", "bloku");
+			} else {
+				t = String.format(java.util.Locale.ROOT, "%." + decimals + "f", reach) + " " + tr("blocks", "bloku");
+			}
+			REACH_TEXT.set(t, bold.getWidth(t, HudGlass.VALUE_SIZE));
+		}
+		int accent = MagneticModules.resolveWidgetAccent(ModuleId.REACH_DISPLAY, globalAccent);
+		statPill(graphics, regular, bold, ModuleId.REACH_DISPLAY, sw, sh, globalAccent, 1.0F, 104.0F,
+			tr("REACH", "ZASIĘG"), REACH_TEXT, reach >= 0.0 || preview ? accent : HudGlass.VALUE);
+	}
+
 	private static final HudGlass.CachedText CPS_TEXT = new HudGlass.CachedText();
 
 	public static void renderCpsWidget(GuiGraphicsExtractor graphics, SmoothFontRenderer regular, SmoothFontRenderer bold,

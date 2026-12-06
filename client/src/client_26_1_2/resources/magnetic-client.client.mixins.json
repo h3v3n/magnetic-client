@@ -3,6 +3,7 @@
 	"package": "com.example.client.mixin",
 	"compatibilityLevel": "JAVA_25",
 	"client": [
+		"AbstractArrowImpactMixin",
 		"AvatarRendererMixin",
 		"BossHealthOverlayMixin",
 		"CameraVisualMixin",
@@ -15,6 +16,7 @@
 		"ConnectScreenMixin",
 		"CreateWorldScreenMixin",
 		"EntityRendererVisualMixin",
+		"EquipmentLayerDamageTintMixin",
 		"ExampleClientMixin",
 		"FirstPersonHandsMixin",
 		"FramerateLimitTrackerMixin",

@@ -3,585 +3,426 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Magnetic Launcher — Obsidian Minimalist</title>
+    <title>Magnetic Launcher</title>
     <link rel="stylesheet" href="/src/styles.css" />
     <script type="module" src="/src/main.ts" defer></script>
   </head>
   <body>
-    <div class="ambient-bg" aria-hidden="true">
-      <canvas id="panorama-canvas" class="panorama-canvas"></canvas>
-      <div class="orb orb-1"></div>
-      <div class="orb orb-2"></div>
-      <div class="panorama-glow"></div>
-      <div class="edge-vignette"></div>
+    <!-- ==================== BACKGROUND: animated panorama + vignette ==================== -->
+    <div class="bg" aria-hidden="true">
+      <canvas id="panorama-canvas" class="bg-panorama"></canvas>
+      <div class="bg-vignette"></div>
     </div>
 
-    <!-- Persistent WebGL 3D Skin Stage -->
+    <!-- ==================== PERSISTENT 3D SKIN STAGE (positioned onto the active slot) ==================== -->
     <div id="skin-stage" class="skin-stage is-hidden">
-      <div class="skin-stage-glow"></div>
       <canvas id="skin-canvas"></canvas>
       <div class="skin-stage-hud">
-        <button id="skin-anim-toggle" class="skin-icon-btn" title="Toggle walking animation" data-i18n-title="skin.walkTitle" aria-label="Walk">
+        <button id="skin-anim-toggle" class="skin-icon-btn" data-tip-i18n="skin.walkTitle" aria-label="Walk">
           <svg viewBox="0 0 16 16" aria-hidden="true"><path class="ico-play" d="M5 3.5v9l7-4.5z" /><path class="ico-pause" d="M4.5 3.5h2.5v9H4.5zM9 3.5h2.5v9H9z" /></svg>
         </button>
-        <button id="skin-reset-cam" class="skin-icon-btn" title="Reset camera" data-i18n-title="skin.resetTitle" aria-label="Reset">
+        <button id="skin-reset-cam" class="skin-icon-btn" data-tip-i18n="skin.resetTitle" aria-label="Reset">
           <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.2 8a4.8 4.8 0 1 0 1.5-3.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" /><path d="M3 2.4v3.2h3.2" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" /></svg>
         </button>
       </div>
     </div>
 
-    <div id="app" class="app-shell">
-      <!-- ==================== TOP NAVIGATION BAR ==================== -->
-      <header class="top-bar">
-        <div class="top-bar-left glass-island">
-          <div class="brand-pill">
-            <img src="/src/assets/magnetic-logo.svg" class="brand-logo" alt="Magnetic" />
-            <div class="brand-copy">
-              <span class="brand-name">MAGNETIC</span>
-              <span class="brand-ver">26.1.2 • 26.3</span>
-            </div>
+    <!-- ==================== MAIN SCREEN ==================== -->
+    <main id="home" class="home">
+      <!-- Top-left: Settings -->
+      <button id="btn-open-settings" class="glass icon-btn corner-tl" data-tip-i18n="home.settingsTip" aria-label="Settings">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15.2a3.2 3.2 0 1 0 0-6.4 3.2 3.2 0 0 0 0 6.4Z" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M19.4 13.5a7.7 7.7 0 0 0 0-3l2-1.6-2-3.4-2.4 1a7.6 7.6 0 0 0-2.6-1.5L14 2.5h-4l-.4 2.5A7.6 7.6 0 0 0 7 6.5l-2.4-1-2 3.4 2 1.6a7.7 7.7 0 0 0 0 3l-2 1.6 2 3.4 2.4-1a7.6 7.6 0 0 0 2.6 1.5l.4 2.5h4l.4-2.5a7.6 7.6 0 0 0 2.6-1.5l2.4 1 2-3.4-2-1.6Z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></svg>
+      </button>
+
+      <!-- Top-right: Account pill + switcher popover -->
+      <div class="corner-tr account-anchor">
+        <button id="btn-account-pill" class="glass account-pill" data-tip-i18n="home.accountTip">
+          <img id="account-avatar" class="account-avatar" alt="" />
+          <span class="account-meta">
+            <span id="account-name" class="account-name">Steve</span>
+            <span id="account-type" class="account-type">Offline</span>
+          </span>
+          <svg class="chev" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5 6 7.5 9 4.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </button>
+
+        <div id="account-popover" class="glass popover account-popover" aria-hidden="true">
+          <div class="popover-title" data-i18n="acc.title">Accounts</div>
+          <div id="account-list" class="account-list"></div>
+
+          <div class="popover-sep"></div>
+          <div class="seg seg-sm" id="acc-add-tabs">
+            <button class="seg-btn is-active" data-acctab="microsoft" data-i18n="acc.microsoft">Microsoft</button>
+            <button class="seg-btn" data-acctab="offline" data-i18n="acc.offline">Offline</button>
           </div>
 
-          <nav class="top-nav" aria-label="Main navigation" data-i18n-aria-label="nav.aria">
-            <span class="top-nav-indicator" aria-hidden="true"></span>
-            <button class="top-tab is-active" data-view="home" data-i18n="nav.home">Home</button>
-            <button class="top-tab" data-view="versions" data-i18n="nav.versions">Versions</button>
-            <button class="top-tab" data-view="mods" data-i18n="nav.mods">Mods &amp; Pack Creator</button>
-            <button class="top-tab" data-view="cosmetics" data-i18n="nav.cosmetics">Cosmetics</button>
-            <button class="top-tab" data-view="settings" data-i18n="nav.settings">Settings</button>
+          <div class="acc-add-pane is-active" data-accpane="microsoft">
+            <button id="btn-ms-login" class="btn btn-primary btn-block" data-i18n="acc.msLogin">Sign in with Microsoft</button>
+            <div id="ms-login-box" class="ms-box is-hidden">
+              <p id="ms-login-msg" class="muted"></p>
+              <div class="ms-code-row">
+                <strong id="ms-user-code" class="mono">----</strong>
+                <button id="btn-ms-copy" class="btn btn-ghost btn-xs" data-i18n="acc.copy">Copy</button>
+                <button id="btn-ms-open-url" class="btn btn-ghost btn-xs" data-i18n="acc.openLink">Open link</button>
+              </div>
+            </div>
+          </div>
+          <div class="acc-add-pane" data-accpane="offline">
+            <div class="row">
+              <input id="offline-username-input" class="input grow" type="text" maxlength="16" spellcheck="false" data-i18n-placeholder="acc.offlinePlaceholder" placeholder="Username" />
+              <button id="btn-add-offline" class="btn btn-primary" data-i18n="acc.add">Add</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Center: 3D skin + Cosmetics -->
+      <section class="stage-col">
+        <div id="home-skin-slot" class="skin-slot skin-slot-home"></div>
+        <button id="btn-open-cosmetics" class="glass btn-wide">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3 4 5.5 2.5 10l3 1.2V21h13v-9.8l3-1.2L20 5.5 16 3a4 4 0 0 1-8 0Z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+          <span data-i18n="home.cosmetics">Cosmetics</span>
+        </button>
+      </section>
+
+      <!-- Bottom-left: brand -->
+      <div class="corner-bl brand">
+        <img src="/src/assets/magnetic-logo.svg" class="brand-logo" alt="" />
+        <div class="brand-copy">
+          <span class="brand-name">MAGNETIC</span>
+          <span class="brand-sign">Made in Heaven by Heven</span>
+        </div>
+      </div>
+
+      <!-- Bottom-right: Versions + Play -->
+      <div class="corner-br launch-dock">
+        <button id="btn-open-versions" class="glass version-btn" data-tip-i18n="home.versionsTip">
+          <span id="active-instance-label" class="version-btn-label">Version</span>
+          <strong id="active-version-label" class="version-btn-value">26.1.2</strong>
+        </button>
+        <button id="btn-play" class="play-btn" data-state="ready">
+          <span class="play-glow" aria-hidden="true"></span>
+          <span class="play-content">
+            <span class="play-label" data-i18n="home.play">Play</span>
+            <span id="launch-status-text" class="play-status">Ready</span>
+          </span>
+          <span class="play-progress" aria-hidden="true"><span id="launch-progress-bar" class="play-progress-fill"></span></span>
+        </button>
+      </div>
+    </main>
+
+    <!-- ==================== COSMETICS DRAWER (stage stays visible on the left) ==================== -->
+    <div id="overlay-cosmetics" class="overlay overlay-cosmetics" aria-hidden="true">
+      <div class="overlay-scrim" data-close-overlay></div>
+      <div class="cosmetics-stage">
+        <div id="cosmetics-skin-slot" class="skin-slot skin-slot-cosmetics"></div>
+      </div>
+      <aside class="glass drawer cosmetics-drawer">
+        <header class="panel-head">
+          <h2 data-i18n="cos.title">Cosmetics</h2>
+          <button class="icon-btn icon-btn-sm" data-close-overlay aria-label="Close">
+            <svg viewBox="0 0 12 12" aria-hidden="true"><path d="m3 3 6 6M9 3 3 9" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+          </button>
+        </header>
+        <div class="seg" id="cos-tabs">
+          <button class="seg-btn is-active" data-costab="capes" data-i18n="cos.capes">Capes</button>
+          <button class="seg-btn" data-costab="skin" data-i18n="cos.skinModel">Skin Model</button>
+        </div>
+
+        <div class="tab-pane is-active" data-cospane="capes">
+          <div class="row">
+            <div class="seg seg-sm" id="cape-source-tabs">
+              <button class="seg-btn is-active" data-capesrc="cosmetica">Cosmetica</button>
+              <button class="seg-btn" data-capesrc="local" data-i18n="cos.myCapes">My Capes</button>
+            </div>
+            <span class="grow"></span>
+            <button id="btn-cosmetics-unequip" class="btn btn-ghost btn-xs" data-i18n="cos.unequip">Unequip</button>
+          </div>
+          <div class="row" id="cape-search-row">
+            <input id="cosmetics-search-input" class="input grow" type="text" spellcheck="false" data-i18n-placeholder="cos.searchPlaceholder" placeholder="Search Cosmetica capes..." />
+          </div>
+          <div class="row is-hidden" id="cape-import-row">
+            <button id="btn-import-cape" class="btn btn-ghost btn-block" data-i18n="cos.importCape">Import cape (.png)</button>
+            <input id="cape-file-input" type="file" accept="image/png" hidden />
+          </div>
+          <div id="cosmetics-grid" class="card-grid scroll"></div>
+        </div>
+
+        <div class="tab-pane" data-cospane="skin">
+          <div class="field">
+            <span class="field-label" data-i18n="cos.armModel">Arm model</span>
+            <div class="seg" id="skin-model-seg">
+              <button class="seg-btn" data-skinmodel="classic" data-i18n="cos.classic">Classic</button>
+              <button class="seg-btn" data-skinmodel="slim" data-i18n="cos.slim">Slim</button>
+            </div>
+          </div>
+          <div class="field">
+            <span class="field-label" data-i18n="cos.skinFile">Skin</span>
+            <div class="row">
+              <button id="btn-upload-skin" class="btn btn-primary grow" data-i18n="cos.uploadSkin">Upload skin (.png)</button>
+              <button id="btn-reset-skin" class="btn btn-ghost" data-i18n="cos.resetSkin">Reset</button>
+              <input id="skin-file-input" type="file" accept="image/png" hidden />
+            </div>
+            <p id="skin-source-note" class="muted"></p>
+          </div>
+        </div>
+      </aside>
+    </div>
+
+    <!-- ==================== INSTANCES, MODS & MODPACKS HUB ==================== -->
+    <div id="overlay-versions" class="overlay overlay-modal" aria-hidden="true">
+      <div class="overlay-scrim" data-close-overlay></div>
+      <section class="glass modal modal-hub">
+        <header class="hub-head">
+          <h2 data-i18n="hub.title">Instances</h2>
+          <nav class="seg hub-tabs" id="hub-tabs">
+            <button class="seg-btn is-active" data-hubtab="instances" data-i18n="hub.tabInstances">Instances</button>
+            <button class="seg-btn" data-hubtab="installed" data-i18n="hub.tabInstalled">Installed Mods</button>
+            <button class="seg-btn" data-hubtab="browse" data-i18n="hub.tabBrowse">Browse Mods</button>
+            <button class="seg-btn" data-hubtab="modpacks" data-i18n="hub.tabModpacks">Modpacks</button>
           </nav>
+          <span class="grow"></span>
+          <span id="hub-active-badge" class="hub-badge" data-tip-i18n="hub.activeTip"><span class="dot"></span><span id="hub-active-name">—</span></span>
+          <button class="icon-btn icon-btn-sm" data-close-overlay aria-label="Close">
+            <svg viewBox="0 0 12 12" aria-hidden="true"><path d="m3 3 6 6M9 3 3 9" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+          </button>
+        </header>
+
+        <!-- Tab A: Instances -->
+        <div class="tab-pane is-active" data-hubpane="instances">
+          <div id="instances-view" class="hub-view">
+            <div class="row hub-toolbar">
+              <button id="btn-new-instance" class="btn btn-primary" data-i18n="hub.newInstance">+ New Instance</button>
+              <span class="grow"></span>
+              <div id="renderer-field" class="row is-hidden">
+                <span class="field-label" data-i18n="ver.renderer">Renderer</span>
+                <div class="seg seg-sm" id="renderer-seg">
+                  <button class="seg-btn" data-renderer="opengl">OpenGL</button>
+                  <button class="seg-btn" data-renderer="vulkan">Vulkan</button>
+                </div>
+              </div>
+              <button id="btn-open-profile-folder" class="btn btn-ghost" data-i18n="ver.openFolder">Open game folder</button>
+            </div>
+            <div id="instance-grid" class="instance-grid scroll"></div>
+          </div>
+
+          <div id="new-instance-view" class="hub-view new-instance is-hidden">
+            <div class="row">
+              <button id="btn-new-instance-back" class="btn btn-ghost btn-xs" data-i18n="hub.back">← Back</button>
+              <h3 data-i18n="hub.newInstanceTitle">New instance</h3>
+            </div>
+            <div class="new-instance-body scroll">
+              <div class="new-instance-preview">
+                <span id="ni-icon-preview" class="inst-icon inst-icon-lg"></span>
+              </div>
+              <div class="new-instance-form">
+                <label class="field">
+                  <span class="field-label" data-i18n="hub.instName">Instance name</span>
+                  <input id="ni-name" class="input" type="text" maxlength="48" spellcheck="false" data-i18n-placeholder="hub.instNamePlaceholder" placeholder="My PvP setup" />
+                </label>
+                <div class="field">
+                  <span class="field-label" data-i18n="hub.instIcon">Icon</span>
+                  <div class="row wrap">
+                    <div id="ni-icon-presets" class="icon-presets"></div>
+                    <button id="btn-ni-icon-upload" class="btn btn-ghost btn-xs" data-i18n="hub.iconUpload">Image…</button>
+                    <input id="ni-icon-file" type="file" accept="image/png,image/jpeg,image/webp" hidden />
+                  </div>
+                </div>
+                <div class="field">
+                  <span class="field-label" data-i18n="hub.instVersion">Minecraft version</span>
+                  <div class="row">
+                    <div class="seg" id="ni-version-seg">
+                      <button class="seg-btn is-active" data-niversion="26.1.2">26.1.2</button>
+                      <button class="seg-btn" data-niversion="26.3">26.3</button>
+                    </div>
+                    <span class="value-pill">Fabric</span>
+                  </div>
+                </div>
+                <div class="setting">
+                  <div><strong data-i18n="hub.injectClient">Inject Magnetic Client</strong><p class="muted" data-i18n="hub.injectClientDesc">Copies the bundled Magnetic jar into the instance.</p></div>
+                  <label class="switch"><input id="ni-inject" type="checkbox" checked /><span class="switch-track"></span></label>
+                </div>
+                <div class="setting">
+                  <div><strong data-i18n="hub.installOpt">Install curated optimization stack</strong><p class="muted" data-i18n="hub.installOptDesc">Sodium, Iris, Lithium, FerriteCore, ImmediatelyFast, EntityCulling and more.</p></div>
+                  <label class="switch"><input id="ni-opt" type="checkbox" checked /><span class="switch-track"></span></label>
+                </div>
+              </div>
+            </div>
+            <div class="row row-end">
+              <button id="btn-ni-cancel" class="btn btn-ghost" data-i18n="hub.cancel">Cancel</button>
+              <button id="btn-ni-create" class="btn btn-primary" data-i18n="hub.create">Create instance</button>
+            </div>
+          </div>
         </div>
 
-        <div class="top-bar-right glass-island">
-          <button id="btn-top-friends" class="top-action-btn" title="Friends &amp; Groups" data-i18n-title="top.friendsTitle">
-            <span class="action-icon">◎</span>
-            <span data-i18n="top.friends">Friends</span>
-            <span id="online-friends-count" class="count-pill">0</span>
+        <!-- Tab B: Installed mods -->
+        <div class="tab-pane" data-hubpane="installed">
+          <div class="row hub-toolbar">
+            <div class="custom-dropdown hub-instance-picker" id="installed-instance-dropdown"></div>
+            <input id="installed-search" class="input grow" type="text" spellcheck="false" data-i18n-placeholder="hub.filterMods" placeholder="Filter installed mods..." />
+            <button id="btn-open-mods-folder" class="btn btn-ghost" data-i18n="hub.openMods">Open mods folder</button>
+            <button id="btn-sync-opt" class="btn btn-primary" data-i18n="hub.syncOpt">Sync optimization stack</button>
+          </div>
+          <div class="opt-head">
+            <div>
+              <strong data-i18n="ver.optTitle">Optimization stack</strong>
+              <p id="opt-status-text" class="muted"></p>
+            </div>
+            <div id="opt-chips" class="chips"></div>
+          </div>
+          <span class="field-label"><span data-i18n="ver.installed">Installed mods</span> · <span id="installed-count">0</span></span>
+          <div id="installed-mods" class="list scroll"></div>
+        </div>
+
+        <!-- Tab C: Browse mods (Modrinth) -->
+        <div class="tab-pane" data-hubpane="browse">
+          <div class="browser">
+            <nav class="browser-cats" id="mod-cats"></nav>
+            <div class="browser-main">
+              <div class="row hub-toolbar">
+                <input id="mods-search-input" class="input grow" type="search" spellcheck="false" data-i18n-placeholder="ver.modrinthPlaceholder" placeholder="Search Modrinth..." />
+                <div class="seg seg-sm" id="mods-sort"></div>
+              </div>
+              <div class="row browser-sub">
+                <span class="muted"><span data-i18n="hub.installTarget">Installing into</span> <strong id="browse-target-name">—</strong></span>
+                <span class="grow"></span>
+                <label class="row check-row"><span class="muted" data-i18n="hub.allVersions">All versions</span><span class="switch switch-sm"><input id="mods-all-versions" type="checkbox" /><span class="switch-track"></span></span></label>
+              </div>
+              <div id="mods-results-list" class="list scroll"></div>
+              <div class="pager" id="mods-pager"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Tab D: Modpacks -->
+        <div class="tab-pane" data-hubpane="modpacks">
+          <div class="browser">
+            <nav class="browser-cats" id="pack-cats"></nav>
+            <div class="browser-main">
+              <div class="row hub-toolbar">
+                <input id="packs-search-input" class="input grow" type="search" spellcheck="false" data-i18n-placeholder="hub.packsPlaceholder" placeholder="Search Modrinth modpacks..." />
+                <div class="seg seg-sm" id="packs-sort"></div>
+              </div>
+              <div class="row browser-sub">
+                <label class="row check-row"><span class="muted" data-i18n="hub.injectWhenCompatible">Inject Magnetic Client when compatible</span><span class="switch switch-sm"><input id="packs-inject" type="checkbox" checked /><span class="switch-track"></span></span></label>
+                <span class="grow"></span>
+                <label class="row check-row"><span class="muted" data-i18n="hub.onlyMagnetic">Only 26.1.2 / 26.3</span><span class="switch switch-sm"><input id="packs-magnetic-only" type="checkbox" /><span class="switch-track"></span></span></label>
+              </div>
+              <div id="pack-progress" class="pack-progress is-hidden">
+                <div class="row"><strong id="pack-progress-title"></strong><span class="grow"></span><span id="pack-progress-pct" class="muted"></span></div>
+                <span class="muted" id="pack-progress-detail"></span>
+                <div class="bar"><i id="pack-progress-fill"></i></div>
+              </div>
+              <div id="packs-results-list" class="list scroll"></div>
+              <div class="pager" id="packs-pager"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <!-- ==================== SETTINGS MODAL ==================== -->
+    <div id="overlay-settings" class="overlay overlay-modal" aria-hidden="true">
+      <div class="overlay-scrim" data-close-overlay></div>
+      <section class="glass modal modal-settings">
+        <nav class="settings-nav" id="settings-tabs">
+          <h2 data-i18n="set.title">Settings</h2>
+          <button class="nav-btn is-active" data-settab="general" data-i18n="set.general">General</button>
+          <button class="nav-btn" data-settab="java" data-i18n="set.java">Java &amp; RAM</button>
+          <button class="nav-btn" data-settab="sync" data-i18n="set.sync">Launcher &amp; Sync</button>
+        </nav>
+        <div class="settings-body">
+          <button class="icon-btn icon-btn-sm settings-close" data-close-overlay aria-label="Close">
+            <svg viewBox="0 0 12 12" aria-hidden="true"><path d="m3 3 6 6M9 3 3 9" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
           </button>
 
-          <div class="notif-anchor">
-            <button id="btn-top-notifications" class="top-action-btn" title="Notifications &amp; Downloads" data-i18n-title="top.notificationsTitle">
-              <span class="action-icon">◈</span>
-              <span data-i18n="top.notifications">Notifications</span>
-              <span id="notif-active-dot" class="status-dot is-hidden"></span>
-            </button>
-
-            <div id="notifications-popover" class="glass-surface notif-popover is-hidden">
-              <div class="popover-head">
-                <span data-i18n="top.notificationsHead">Notifications &amp; Tasks</span>
-                <button id="btn-clear-notifications" class="mini-btn" data-i18n="top.clear">Clear</button>
+          <!-- General -->
+          <div class="tab-pane is-active" data-setpane="general">
+            <div class="setting">
+              <div><strong data-i18n="set.language">Language</strong><p class="muted" data-i18n="set.languageDesc">Launcher interface language.</p></div>
+              <div class="seg" id="launcher-lang-bar">
+                <button type="button" class="seg-btn" data-lang="en_US">English</button>
+                <button type="button" class="seg-btn" data-lang="pl_PL">Polski</button>
               </div>
-              <div id="notifications-list" class="notif-list"></div>
+            </div>
+            <div class="setting">
+              <div><strong data-i18n="set.onLaunch">When the game starts</strong><p class="muted" data-i18n="set.onLaunchDesc">What the launcher window does after Minecraft starts.</p></div>
+              <div class="seg" id="close-on-launch-seg">
+                <button type="button" class="seg-btn" data-closeonlaunch="false" data-i18n="set.keepOpen">Keep open</button>
+                <button type="button" class="seg-btn" data-closeonlaunch="true" data-i18n="set.hide">Hide</button>
+              </div>
+            </div>
+            <div class="setting setting-col">
+              <div><strong data-i18n="set.accent">Accent colour</strong><p class="muted" data-i18n="set.accentDesc">Shared live with the Magnetic client through bridge.json.</p></div>
+              <div id="theme-swatches" class="swatches"></div>
             </div>
           </div>
 
-          <button id="btn-top-account" class="profile-chip" title="Switch Minecraft Account" data-i18n-title="top.accountTitle">
-            <img id="top-account-avatar" class="profile-avatar" alt="Skin" />
-            <div class="profile-meta">
-              <span id="top-account-name" class="profile-name">Steve</span>
-              <span id="top-account-type" class="profile-sub">Offline</span>
-            </div>
-            <span class="chevron">▾</span>
-          </button>
-        </div>
-      </header>
-
-      <!-- ==================== MAIN WORKSPACE ==================== -->
-      <main class="workspace">
-        <!-- 1. HOME -->
-        <section id="view-home" class="view is-active" data-view="home">
-          <div class="home-layout">
-            <div class="home-hero-space">
-              <div class="glass-island home-hero-card">
-              <div class="home-badge-row">
-                <span class="meta-pill is-accent">MC <strong id="home-mc-ver">26.1.2</strong></span>
-                <span class="meta-pill" id="home-loader-pill">FABRIC</span>
-                <span class="meta-pill" id="home-ram-pill">4096 MB RAM</span>
+          <!-- Java & RAM -->
+          <div class="tab-pane" data-setpane="java">
+            <div class="setting setting-col">
+              <div class="setting-head">
+                <strong data-i18n="set.ram">Memory (RAM)</strong>
+                <span class="value-pill"><span id="val-max-ram">4096</span> MB</span>
               </div>
-              <h1 id="home-profile-title" class="home-title">Magnetic 26.1.2 Fabric</h1>
-              <p id="home-profile-desc" class="home-subtitle" data-i18n="home.subtitle">
-                Lightweight, performance-tuned Minecraft client.
-              </p>
-
-              <div class="home-quick-actions">
-                <button id="btn-home-sync-opt" class="btn-secondary" data-i18n="home.syncOpt">⚡ Sync Optimization Pack</button>
-                <button id="btn-toggle-console" class="btn-ghost" data-i18n="home.console">⌘ Log Console</button>
-              </div>
-              </div>
-
-              <div id="console-drawer" class="glass-surface console-card is-collapsed">
-                <div class="console-header">
-                  <span data-i18n="home.consoleHead">GAME CONSOLE (STDOUT / STDERR)</span>
-                  <button id="btn-clear-console" class="mini-btn" data-i18n="top.clear">Clear</button>
+              <div class="ram-slider">
+                <input id="set-max-ram" class="range" type="range" min="1024" max="16384" step="256" />
+                <div class="ram-scale">
+                  <span>1 GB</span>
+                  <span id="ram-recommended" class="ram-rec"></span>
+                  <span id="ram-total">16 GB</span>
                 </div>
-                <pre id="game-console-output" class="console-output"></pre>
+              </div>
+              <p id="ram-system-note" class="muted"></p>
+            </div>
+            <div class="setting setting-col">
+              <div class="setting-head"><strong data-i18n="set.javaRuntime">Java runtime</strong><span id="java-status" class="value-pill"></span></div>
+              <div class="custom-dropdown" id="java-install-dropdown"></div>
+              <div class="row">
+                <input id="set-java-path" class="input grow mono" type="text" spellcheck="false" />
+                <button id="btn-browse-java" class="btn btn-ghost" data-i18n="set.browse">Browse</button>
+                <button id="btn-detect-java" class="btn btn-ghost" data-i18n-title="set.refreshTip" title="Re-scan" aria-label="Refresh">
+                  <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13 8a5 5 0 1 1-1.5-3.6M13 2.5v3h-3" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                </button>
               </div>
             </div>
-
-            <div class="home-skin-col">
-              <div id="home-skin-slot" class="skin-slot skin-slot-home"></div>
+            <div class="setting setting-col">
+              <strong data-i18n="set.jvmArgs">JVM arguments</strong>
+              <textarea id="set-jvm-args" class="input mono" rows="3" spellcheck="false"></textarea>
             </div>
           </div>
-        </section>
 
-        <!-- 2. VERSIONS (INSTANCE & PACK MANAGER) -->
-        <section id="view-versions" class="view" data-view="versions">
-          <div class="versions-layout">
-            <div class="glass-surface versions-left">
-              <div class="versions-toolbar">
-                <div class="segmented-bar" id="versions-filter-bar">
-                  <button class="seg-btn is-active" data-vfilter="all" data-i18n="versions.filterAll">All</button>
-                  <button class="seg-btn" data-vfilter="magnetic" data-i18n="versions.filterMagnetic">Magnetic Client</button>
-                  <button class="seg-btn" data-vfilter="custom" data-i18n="versions.filterCustom">Custom</button>
-                  <button class="seg-btn" data-vfilter="modpacks" data-i18n="versions.filterModpacks">Modpacks</button>
-                </div>
-                <div class="versions-tools-right">
-                  <input id="versions-search" class="dark-input search-compact" type="text" placeholder="Search..." data-i18n-placeholder="versions.searchPlaceholder" />
-                  <button id="btn-new-instance" class="btn-accent-sm" data-i18n="versions.newInstance">+ New Instance</button>
-                </div>
-              </div>
-              <div id="versions-instance-list" class="scroll-list versions-list"></div>
+          <!-- Launcher & Sync -->
+          <div class="tab-pane" data-setpane="sync">
+            <div class="setting">
+              <div><strong data-i18n="set.bridge">Client sync (bridge.json)</strong><p id="bridge-status-detail" class="muted"></p></div>
+              <span id="bridge-status" class="status-pill" data-state="idle"><span class="dot"></span><span id="bridge-status-text">—</span></span>
             </div>
-
-            <div class="glass-surface versions-right">
-              <div id="version-banner-art" class="version-banner">
-                <div class="version-banner-overlay">
-                  <span id="version-banner-tag" class="meta-pill is-accent">MAGNETIC CLIENT</span>
-                  <h2 id="version-detail-title">Magnetic 26.1.2 Fabric</h2>
-                  <p id="version-detail-sub" data-i18n="versions.defaultSub">Default instance with bundled Magnetic Reworked client.</p>
-                </div>
-              </div>
-
-              <div class="version-pills-row">
-                <div class="meta-box">
-                  <span class="meta-label" data-i18n="versions.metaGameVersion">Game Version</span>
-                  <strong id="version-pill-mc">26.1.2</strong>
-                </div>
-                <div class="meta-box">
-                  <span class="meta-label" data-i18n="versions.metaLoader">Loader</span>
-                  <strong id="version-pill-loader">Fabric</strong>
-                </div>
-                <div class="meta-box">
-                  <span class="meta-label" data-i18n="versions.metaLastPlayed">Last played</span>
-                  <strong id="version-pill-played" data-i18n="versions.metaNever">Never</strong>
-                </div>
-              </div>
-
-              <div class="version-detail-spacer"></div>
-
-              <div class="version-footer-actions">
-                <button id="btn-version-files" class="btn-secondary" data-i18n="versions.btnFiles">📁 Files</button>
-                <button id="btn-version-settings" class="btn-secondary" data-i18n="versions.btnSettings">⚙ Settings</button>
-                <button id="btn-version-delete" class="btn-danger-ghost is-hidden" data-i18n="versions.btnDelete">Delete</button>
-                <button id="btn-version-play" class="btn-play-inline" data-i18n="versions.btnPlay">▶ PLAY</button>
-              </div>
+            <div class="setting">
+              <div><strong data-i18n="set.blur">Glass blur</strong><p class="muted" data-i18n="set.blurDesc">Backdrop blur strength, shared with the client.</p></div>
+              <div class="inline-range"><input id="set-blur-strength" class="range" type="range" min="6" max="32" step="1" /><span id="val-blur-strength" class="value-pill">18 px</span></div>
             </div>
-          </div>
-        </section>
-
-        <!-- 3. MODS & PACK CREATOR -->
-        <section id="view-mods" class="view" data-view="mods">
-          <div class="mods-layout">
-            <div class="mods-main-col">
-              <div class="glass-surface mods-toolbar">
-                <div class="mods-toolbar-top">
-                  <div class="segmented-bar" id="mods-mode-bar">
-                    <button class="seg-btn is-active" data-mmode="mods" data-i18n="mods.tabMods">Browse Mods (Modrinth)</button>
-                    <button class="seg-btn" data-mmode="modpacks" data-i18n="mods.tabModpacks">Browse Modpacks</button>
-                    <button class="seg-btn" data-mmode="creator" data-i18n="mods.tabCreator">Pack Creator (Snapshot)</button>
-                  </div>
-
-                  <div class="target-profile-box">
-                    <span class="target-label" data-i18n="mods.installTo">Install to:</span>
-                    <div class="custom-dropdown" id="mods-target-dropdown"></div>
-                  </div>
-                </div>
-
-                <div class="mods-toolbar-bottom">
-                  <input id="mods-search-input" class="dark-input flex-1" type="text" placeholder="Search Modrinth mods (e.g. sodium, iris, lithium, zoom)..." data-i18n-placeholder="mods.searchPlaceholder" />
-                  <div class="segmented-bar" id="mods-cat-bar">
-                    <button class="seg-btn is-active" data-mcat="all" data-i18n="mods.catAll">All</button>
-                    <button class="seg-btn" data-mcat="optimization" data-i18n="mods.catOpt">Optimization</button>
-                    <button class="seg-btn" data-mcat="hud" data-i18n="mods.catHud">PvP / HUD</button>
-                    <button class="seg-btn" data-mcat="shaders" data-i18n="mods.catShaders">Shaders</button>
-                    <button class="seg-btn" data-mcat="utility" data-i18n="mods.catUtility">Utility</button>
-                  </div>
-                  <button id="btn-mods-search" class="btn-secondary" data-i18n="mods.searchBtn">Search</button>
-                </div>
-              </div>
-
-              <div id="mods-results-list" class="glass-surface scroll-list mods-results"></div>
+            <div class="setting">
+              <div><strong data-i18n="set.darkGlass">Deep obsidian glass</strong><p class="muted" data-i18n="set.darkGlassDesc">Darker, more opaque panels.</p></div>
+              <label class="switch"><input id="set-dark-glass" type="checkbox" /><span class="switch-track"></span></label>
             </div>
-
-            <aside class="glass-surface mods-cart-col">
-              <div class="panel-head-row">
-                <div>
-                  <h3 data-i18n="mods.cartTitle">Instance Mods / Pack Cart</h3>
-                  <span id="mods-cart-subtitle" class="muted-sub" data-i18n="mods.cartSubDefault">0 mods in instance</span>
-                </div>
-                <button id="btn-refresh-cart" class="mini-btn" title="Refresh list" data-i18n-title="mods.refreshTitle">↻</button>
-              </div>
-              <div id="mods-cart-list" class="scroll-list mods-cart-list"></div>
-              <div class="mods-cart-footer">
-                <button id="btn-save-pack-profile" class="btn-accent-full" data-i18n="mods.savePackBtn">💾 Save as New Profile</button>
-              </div>
-            </aside>
-          </div>
-        </section>
-
-        <!-- 4. COSMETICS -->
-        <section id="view-cosmetics" class="view" data-view="cosmetics">
-          <div class="cosmetics-layout">
-            <aside class="glass-surface cosmetics-cats">
-              <span class="sidebar-eyebrow" data-i18n="cosmetics.eyebrow">COSMETICA • CATEGORIES</span>
-              <button class="cat-pill is-active" data-ccat="cape" data-i18n="cosmetics.catCape">Capes</button>
-              <button class="cat-pill" data-ccat="wings" data-i18n="cosmetics.catWings">Wings</button>
-              <button class="cat-pill" data-ccat="hat" data-i18n="cosmetics.catHat">Hats</button>
-              <button class="cat-pill" data-ccat="shoulder" data-i18n="cosmetics.catShoulder">Accessories</button>
-              <div class="cats-spacer"></div>
-              <button id="btn-cosmetics-clear" class="btn-ghost-sm" data-i18n="cosmetics.clearAll">Unequip All</button>
-            </aside>
-
-            <div class="glass-surface cosmetics-grid-wrap">
-              <div class="panel-head-row">
-                <h3 id="cosmetics-cat-title">Capes</h3>
-                <span class="muted-sub" data-i18n="cosmetics.apiSub">Cosmetica API • synced with bridge.json</span>
-              </div>
-              <div class="row-gap" style="margin-bottom: 10px;">
-                <input id="cosmetics-search-input" class="dark-input flex-1" type="text" placeholder="Search cosmetics or enter a Cosmetica username..." data-i18n-placeholder="cosmetics.searchPlaceholder" />
-                <button id="btn-cosmetica-import" class="btn-accent-sm" data-i18n="cosmetics.importBtn">Import</button>
-              </div>
-              <div id="cosmetica-import-banner" class="glass-surface is-hidden" style="padding: 8px 12px; margin-bottom: 10px; display: flex; align-items: center; justify-content: space-between; gap: 8px;">
-                <span id="cosmetica-import-text" class="muted-sub"></span>
-                <div class="row-gap">
-                  <button id="btn-cosmetica-apply-all" class="btn-accent-sm" data-i18n="cosmetics.copyLoadout">Copy Loadout</button>
-                  <button id="btn-cosmetica-dismiss" class="mini-btn">✕</button>
-                </div>
-              </div>
-              <div id="cosmetics-grid" class="cosmetics-grid"></div>
+            <div class="setting setting-col">
+              <strong data-i18n="set.msClientId">Microsoft app client ID (optional)</strong>
+              <input id="set-ms-client-id" class="input mono" type="text" spellcheck="false" data-i18n-placeholder="set.msClientIdPlaceholder" placeholder="Default Magnetic client ID" />
             </div>
-
-            <div class="glass-surface cosmetics-preview-col">
-              <div class="preset-switcher">
-                <button id="btn-preset-prev" class="mini-btn" title="Previous preset" data-i18n-title="cosmetics.presetPrevTitle">&lt;</button>
-                <div class="preset-label-box">
-                  <span class="preset-eyebrow" data-i18n="cosmetics.presetsEyebrow">Saved cosmetics / outfits</span>
-                  <strong id="preset-current-name">Obsidian Classic</strong>
-                </div>
-                <button id="btn-preset-next" class="mini-btn" title="Next preset" data-i18n-title="cosmetics.presetNextTitle">&gt;</button>
-                <button id="btn-preset-save" class="btn-secondary-xs" data-i18n="cosmetics.savePreset">+ Save</button>
+            <div class="setting setting-col">
+              <div class="setting-head">
+                <strong data-i18n="set.console">Game log</strong>
+                <button id="btn-clear-console" class="btn btn-ghost btn-xs" data-i18n="set.clear">Clear</button>
               </div>
-              <div id="cosmetics-skin-slot" class="skin-slot skin-slot-cosmetics"></div>
+              <pre id="game-console-output" class="console"></pre>
             </div>
-          </div>
-        </section>
-
-        <!-- 5. SETTINGS -->
-        <section id="view-settings" class="view" data-view="settings">
-          <div class="settings-layout">
-            <div class="glass-surface settings-card">
-              <div class="settings-subtabs" id="settings-subtabs">
-                <button class="seg-btn is-active" data-stab="general" data-i18n="settings.tabGeneral">General</button>
-                <button class="seg-btn" data-stab="java" data-i18n="settings.tabJava">Java &amp; RAM</button>
-                <button class="seg-btn" data-stab="appearance" data-i18n="settings.tabAppearance">Appearance &amp; Themes</button>
-                <button class="seg-btn" data-stab="accounts" data-i18n="settings.tabAccounts">Accounts</button>
-              </div>
-
-              <div class="settings-body scroll-list">
-                <!-- Subtab: General -->
-                <div class="settings-pane is-active" data-spane="general">
-                  <div class="setting-row">
-                    <div>
-                      <strong data-i18n="settings.languageTitle">Launcher Language</strong>
-                      <p class="muted-sub" data-i18n="settings.languageDesc">Switch Magnetic Launcher interface between English and Polish.</p>
-                    </div>
-                    <div class="segmented-bar" id="launcher-lang-bar">
-                      <button type="button" class="seg-btn is-active" data-lang="en_US">English</button>
-                      <button type="button" class="seg-btn" data-lang="pl_PL">Polski</button>
-                    </div>
-                  </div>
-                  <div class="setting-row">
-                    <div>
-                      <strong data-i18n="settings.closeOnLaunchTitle">Close launcher on game start</strong>
-                      <p class="muted-sub" data-i18n="settings.closeOnLaunchDesc">Hides the Tauri window after starting the Minecraft process.</p>
-                    </div>
-                    <label class="toggle-switch">
-                      <input id="set-close-on-launch" type="checkbox" />
-                      <span class="toggle-slider"></span>
-                    </label>
-                  </div>
-                  <div class="setting-row-col">
-                    <label data-i18n="settings.msClientIdLabel">Microsoft App Client ID (optional for OAuth sign-in)</label>
-                    <input id="set-ms-client-id" class="dark-input" type="text" placeholder="Custom Azure Client ID (optional)" data-i18n-placeholder="settings.msClientIdPlaceholder" />
-                  </div>
-                  <div class="setting-actions">
-                    <button id="btn-save-general" class="btn-accent-sm" data-i18n="settings.saveGeneral">Save General</button>
-                  </div>
-                </div>
-
-                <!-- Subtab: Java & RAM -->
-                <div class="settings-pane" data-spane="java">
-                  <div class="setting-row-col">
-                    <div class="slider-head">
-                      <label data-i18n="settings.minRam">Minimum RAM (Xms)</label>
-                      <span id="val-min-ram" class="accent-val">2048 MB</span>
-                    </div>
-                    <input id="set-min-ram" class="dark-range" type="range" min="512" max="16384" step="512" />
-                  </div>
-
-                  <div class="setting-row-col">
-                    <div class="slider-head">
-                      <label data-i18n="settings.maxRam">Maximum RAM (Xmx)</label>
-                      <span id="val-max-ram" class="accent-val">4096 MB</span>
-                    </div>
-                    <input id="set-max-ram" class="dark-range" type="range" min="1024" max="32768" step="512" />
-                  </div>
-
-                  <div class="setting-row-col">
-                    <label data-i18n="settings.detectedJava">Detected Java Installation</label>
-                    <div class="java-row">
-                      <div class="custom-dropdown flex-1" id="java-install-dropdown"></div>
-                      <button id="btn-detect-java" class="btn-secondary" data-i18n="settings.scanJava">Scan</button>
-                    </div>
-                  </div>
-
-                  <div class="setting-row-col">
-                    <label data-i18n="settings.javaPath">Java Binary Path</label>
-                    <input id="set-java-path" class="dark-input" type="text" />
-                  </div>
-
-                  <div class="setting-row-col">
-                    <label data-i18n="settings.jvmArgs">JVM Flags (Aikar / ZGC / G1GC)</label>
-                    <textarea id="set-jvm-args" class="dark-textarea" rows="3"></textarea>
-                  </div>
-
-                  <div class="setting-actions">
-                    <button id="btn-save-java" class="btn-accent-sm" data-i18n="settings.saveJava">Save Java &amp; RAM</button>
-                  </div>
-                </div>
-
-                <!-- Subtab: Appearance & Themes -->
-                <div class="settings-pane" data-spane="appearance">
-                  <div class="setting-row-col">
-                    <label data-i18n="settings.themeLabel">Theme &amp; Accent Color (synced with bridge.json)</label>
-                    <div id="theme-swatches" class="theme-grid"></div>
-                  </div>
-
-                  <div class="setting-row-col">
-                    <div class="slider-head">
-                      <label data-i18n="settings.blurLabel">Frosted Glass Blur Strength</label>
-                      <span id="val-blur-strength" class="accent-val">18 px</span>
-                    </div>
-                    <input id="set-blur-strength" class="dark-range" type="range" min="6" max="32" step="1" />
-                  </div>
-
-                  <div class="setting-row">
-                    <div>
-                      <strong data-i18n="settings.darkGlassTitle">Deep Obsidian Glass (Dark Glass)</strong>
-                      <p class="muted-sub" data-i18n="settings.darkGlassDesc">Synchronized live with the Minecraft client menus.</p>
-                    </div>
-                    <label class="toggle-switch">
-                      <input id="set-dark-glass" type="checkbox" checked />
-                      <span class="toggle-slider"></span>
-                    </label>
-                  </div>
-                </div>
-
-                <!-- Subtab: Accounts -->
-                <div class="settings-pane" data-spane="accounts">
-                  <div class="panel-head-row">
-                    <span class="muted-sub" data-i18n="settings.accountsSub">Manage Offline &amp; Microsoft accounts</span>
-                    <button id="btn-open-account-modal-from-settings" class="btn-accent-sm" data-i18n="settings.manageAccountsBtn">+ Add / Switch Account</button>
-                  </div>
-                  <div id="settings-accounts-list" class="accounts-list"></div>
-                </div>
-              </div>
-            </div>
-
-            <div class="settings-skin-col">
-              <div id="settings-skin-slot" class="skin-slot skin-slot-settings"></div>
-            </div>
-          </div>
-        </section>
-      </main>
-
-      <!-- ==================== BOTTOM LAUNCH BAR (HOME + SETTINGS) ==================== -->
-      <footer id="bottom-launch-bar" class="bottom-launch-bar">
-        <div class="launch-bar-left dock-pill glass-island">
-          <div class="custom-dropdown launch-profile-dd" id="launch-profile-dropdown"></div>
-          <span class="dock-sep" aria-hidden="true"></span>
-          <button id="btn-show-all-versions" class="dock-ghost-btn" data-i18n="launch.showAllVersions">All Versions</button>
-        </div>
-
-        <div class="launch-bar-center dock-pill glass-island" id="launch-status-pill" data-state="idle">
-          <div class="launch-status-row">
-            <span class="launch-status-dot" aria-hidden="true"></span>
-            <span id="launch-status-text">Ready to launch</span>
-            <span id="launch-percent-text"></span>
-          </div>
-          <div class="progress-track">
-            <div id="launch-progress-bar" class="progress-fill" style="width: 0%"></div>
           </div>
         </div>
-
-        <div class="launch-bar-right dock-pill glass-island">
-          <button id="btn-play" class="btn-play">
-            <span class="btn-play-glow" aria-hidden="true"></span>
-            <span class="btn-play-label" data-i18n="versions.btnPlay">▶ PLAY</span>
-          </button>
-        </div>
-      </footer>
+      </section>
     </div>
 
-    <div class="heaven-signature" aria-hidden="true">Made in Heaven by Heven</div>
-
-    <!-- ==================== FRIENDS & GROUPS DRAWER ==================== -->
-    <aside id="friends-drawer" class="glass-surface friends-drawer" aria-hidden="true">
-      <div class="drawer-header">
-        <div class="segmented-bar" id="friends-tab-bar">
-          <button class="seg-btn is-active" data-ftab="friend" data-i18n="friends.tabFriends">Friends</button>
-          <button class="seg-btn" data-ftab="group" data-i18n="friends.tabGroups">Groups</button>
-        </div>
-        <button id="btn-close-friends" class="mini-btn">✕</button>
-      </div>
-
-      <div class="friend-code-box">
-        <span class="muted-sub" data-i18n="friends.yourCode">Your friend code</span>
-        <div class="friend-code-row">
-          <strong id="my-friend-code">#MAG-0000</strong>
-          <button id="btn-copy-friend-code" class="mini-btn" data-i18n="friends.copy">Copy</button>
-        </div>
-      </div>
-
-      <div class="friend-add-row">
-        <input id="friend-add-input" class="dark-input flex-1" type="text" placeholder="Enter #MAG-... code or name" data-i18n-placeholder="friends.addPlaceholder" />
-        <button id="btn-add-social" class="btn-accent-sm" data-i18n="friends.addBtn">Add</button>
-      </div>
-
-      <div id="friends-list" class="scroll-list friends-list"></div>
-
-      <div class="friends-chat-box">
-        <div class="chat-head">
-          <span id="chat-target-label" data-i18n="friends.selectChat">Select a conversation</span>
-          <button id="btn-send-invite" class="mini-btn is-hidden" data-i18n="friends.inviteBtn">Invite to Game</button>
-        </div>
-        <div id="social-chat-messages" class="scroll-list chat-messages"></div>
-        <div class="chat-input-row">
-          <input id="social-chat-input" class="dark-input flex-1" type="text" placeholder="Type a message..." data-i18n-placeholder="friends.chatPlaceholder" />
-          <button id="btn-send-chat" class="btn-secondary-xs" data-i18n="friends.sendBtn">Send</button>
-        </div>
-      </div>
-    </aside>
-
-    <!-- ==================== MODALS ==================== -->
-    <!-- Modal: + New Instance -->
-    <div id="modal-new-instance" class="modal-backdrop is-hidden">
-      <div class="glass-surface modal-card">
-        <div class="modal-head">
-          <h3 data-i18n="modal.newInstTitle">New Instance</h3>
-          <button class="mini-btn" data-close-modal="modal-new-instance">✕</button>
-        </div>
-        <div class="modal-body">
-          <label data-i18n="modal.newInstNameLabel">Profile Name</label>
-          <input id="new-inst-name" class="dark-input" type="text" placeholder="e.g. PvP 26.1.2 Ultra FPS" data-i18n-placeholder="modal.newInstNamePlaceholder" />
-
-          <label data-i18n="modal.mcVerLabel">Minecraft Version</label>
-          <div class="custom-dropdown" id="new-inst-mc-dropdown"></div>
-
-          <label data-i18n="modal.loaderLabel">Mod Loader</label>
-          <div class="custom-dropdown" id="new-inst-loader-dropdown"></div>
-        </div>
-        <div class="modal-foot">
-          <button class="btn-ghost" data-close-modal="modal-new-instance" data-i18n="modal.cancel">Cancel</button>
-          <button id="btn-confirm-new-instance" class="btn-accent-sm" data-i18n="modal.createInst">Create Instance</button>
-        </div>
-      </div>
-    </div>
-
-    <!-- Modal: Instance Settings -->
-    <div id="modal-instance-settings" class="modal-backdrop is-hidden">
-      <div class="glass-surface modal-card">
-        <div class="modal-head">
-          <h3 data-i18n="modal.editInstTitle">Instance Settings</h3>
-          <button class="mini-btn" data-close-modal="modal-instance-settings">✕</button>
-        </div>
-        <div class="modal-body">
-          <label data-i18n="modal.editInstNameLabel">Instance Name</label>
-          <input id="edit-inst-name" class="dark-input" type="text" />
-
-          <label data-i18n="modal.mcVerLabel">Minecraft Version</label>
-          <div class="custom-dropdown" id="edit-inst-mc-dropdown"></div>
-
-          <label data-i18n="modal.loaderLabel">Mod Loader</label>
-          <div class="custom-dropdown" id="edit-inst-loader-dropdown"></div>
-
-          <div id="edit-inst-renderer-wrap" class="is-hidden" style="margin-top:8px">
-            <label data-i18n="modal.rendererLabel">Renderer (26.1.2)</label>
-            <div class="custom-dropdown" id="edit-inst-renderer-dropdown"></div>
-          </div>
-        </div>
-        <div class="modal-foot">
-          <button class="btn-ghost" data-close-modal="modal-instance-settings" data-i18n="modal.cancel">Cancel</button>
-          <button id="btn-save-instance-settings" class="btn-accent-sm" data-i18n="modal.saveChanges">Save Changes</button>
-        </div>
-      </div>
-    </div>
-
-    <!-- Modal: Switch Account (Microsoft + Offline) -->
-    <div id="modal-accounts" class="modal-backdrop is-hidden">
-      <div class="glass-surface modal-card modal-card-wide">
-        <div class="modal-head">
-          <h3 data-i18n="modal.accountsTitle">Minecraft Accounts</h3>
-          <button class="mini-btn" data-close-modal="modal-accounts">✕</button>
-        </div>
-        <div class="modal-body">
-          <div class="accounts-modal-cols">
-            <div class="accounts-col">
-              <span class="sidebar-eyebrow" data-i18n="modal.activeAccountsEyebrow">ACTIVE ACCOUNTS</span>
-              <div id="modal-accounts-list" class="scroll-list accounts-list"></div>
-            </div>
-            <div class="accounts-col">
-              <span class="sidebar-eyebrow" data-i18n="modal.addAccountEyebrow">ADD NEW ACCOUNT</span>
-              <div class="account-auth-box">
-                <label data-i18n="modal.offlineLabel">Offline Account (Username)</label>
-                <div class="row-gap">
-                  <input id="offline-username-input" class="dark-input flex-1" type="text" placeholder="Enter username..." data-i18n-placeholder="modal.offlinePlaceholder" />
-                  <button id="btn-add-offline" class="btn-secondary" data-i18n="friends.addBtn">Add</button>
-                </div>
-              </div>
-              <div class="account-auth-box">
-                <label data-i18n="modal.msLabel">Microsoft Account (Device Code OAuth)</label>
-                <button id="btn-ms-login" class="btn-accent-full" data-i18n="modal.msLoginBtn">Sign in with Microsoft</button>
-                <div id="ms-login-box" class="ms-box is-hidden">
-                  <p id="ms-login-msg" class="muted-sub"></p>
-                  <div class="ms-code-row">
-                    <strong id="ms-user-code">----</strong>
-                    <button id="btn-ms-open-url" class="mini-btn" data-i18n="modal.msOpenLink">Open Link</button>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
-    </div>
-
-    <!-- Modal: Save Name (Pack Cart / Cosmetic Preset) -->
-    <div id="modal-prompt" class="modal-backdrop is-hidden">
-      <div class="glass-surface modal-card">
-        <div class="modal-head">
-          <h3 id="modal-prompt-title" data-i18n="modal.promptDefaultTitle">Save as New Profile</h3>
-          <button class="mini-btn" data-close-modal="modal-prompt">✕</button>
-        </div>
-        <div class="modal-body">
-          <label id="modal-prompt-label" data-i18n="modal.promptDefaultLabel">Name</label>
-          <input id="modal-prompt-input" class="dark-input" type="text" placeholder="Enter name..." data-i18n-placeholder="modal.promptPlaceholder" />
-        </div>
-        <div class="modal-foot">
-          <button class="btn-ghost" data-close-modal="modal-prompt" data-i18n="modal.cancel">Cancel</button>
-          <button id="btn-modal-prompt-confirm" class="btn-accent-sm" data-i18n="modal.save">Save</button>
-        </div>
-      </div>
-    </div>
+    <!-- ==================== TOASTS ==================== -->
+    <div id="toast-stack" class="toast-stack" aria-live="polite"></div>
+    <div id="tooltip" class="tooltip" role="tooltip"></div>
   </body>
 </html>

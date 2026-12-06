@@ -17,7 +17,7 @@ import net.minecraft.world.item.ItemStack;
  *
  * <p>Uses the same surface language as the ClickGUI / HUD widgets: dark translucent glass, 1 px hairline
  * border, 9 px outer radius, faint 18×18 slot wells and an accent selection pill. The pill glides between slots
- * on the 180 ms Hyprland curve while its trailing edge lags slightly behind, so it stretches in the direction of
+ * on the Hyprland curve in 90 ms (2× the UI default, snappy for PvP) while its trailing edge lags slightly behind, so it stretches in the direction of
  * travel and settles back to a single slot. All geometry is integer-aligned to the vanilla item positions so
  * nothing drifts or clips at any GUI scale. Bar footprint is unchanged (186×26, 2 px above the screen edge),
  * keeping vitals / XP layouts that are anchored to it intact.</p>
@@ -34,7 +34,7 @@ public final class ModernHotbarRenderer {
 	private static final float RADIUS = 9.0F;
 	private static final float WELL_RADIUS = 5.0F;
 
-	private static final MotionEngine.TimedValue SLOT_ANIM = new MotionEngine.TimedValue(0.0F);
+	private static final MotionEngine.TimedValue SLOT_ANIM = new MotionEngine.TimedValue(0.0F, MotionEngine.DURATION_NANOS / 2L);
 	private static float trailing = Float.NaN;
 
 	private ModernHotbarRenderer() {
@@ -57,7 +57,7 @@ public final class ModernHotbarRenderer {
 		if (Float.isNaN(trailing)) {
 			trailing = lead;
 		}
-		trailing += (lead - trailing) * MotionEngine.smoothFactor(16.0F);
+		trailing += (lead - trailing) * MotionEngine.smoothFactor(32.0F);
 		trailing = Mth.clamp(trailing, lead - 1.2F, lead + 1.2F);
 		if (Math.abs(trailing - lead) < 0.002F) {
 			trailing = lead;

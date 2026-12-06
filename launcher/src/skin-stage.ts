@@ -104,6 +104,9 @@ export class SkinStageController {
   private resettingYaw = false;
   private groundShadow: THREE.Mesh | null = null;
   private stageVisible = true;
+  private windowFocused = document.hasFocus();
+  /** Set while an opaque modal covers the stage: the loop is paused but the stage keeps its slot. */
+  private suspended = false;
   private cachedRect: { left: number; top: number; width: number; height: number } = { left: 0, top: 0, width: 0, height: 0 };
 
   constructor(container: HTMLElement, canvas: HTMLCanvasElement) {
@@ -118,7 +121,8 @@ export class SkinStageController {
       skin: this.defaultSkin,
       zoom: 0.86,
       fov: 45,
-      pixelRatio: Math.min(window.devicePixelRatio || 1, 1.5),
+      // Cap DPR at 2 so 4K / HiDPI screens do not multiply the WebGL fill cost
+      pixelRatio: Math.min(window.devicePixelRatio || 1, 2),
     });
 
     this.viewer.autoRotate = false;
@@ -135,6 +139,15 @@ export class SkinStageController {
 
     window.addEventListener("resize", () => this.updatePositionFromSlot());
     document.addEventListener("visibilitychange", () => this.updateRenderState());
+    // Pause the WebGL loop while the launcher window is unfocused / minimized
+    window.addEventListener("blur", () => {
+      this.windowFocused = false;
+      this.updateRenderState();
+    });
+    window.addEventListener("focus", () => {
+      this.windowFocused = true;
+      this.updateRenderState();
+    });
     window.addEventListener("pointermove", (e) => {
       if (!this.stageVisible || document.hidden) return;
       const rect = this.cachedRect;
@@ -297,7 +310,7 @@ export class SkinStageController {
   }
 
   private updateRenderState(): void {
-    const active = this.stageVisible && !document.hidden;
+    const active = this.stageVisible && !this.suspended && this.windowFocused && !document.hidden;
     this.viewer.renderPaused = !active;
     if (active) {
       if (this.auraFrameId === 0) {
@@ -307,6 +320,14 @@ export class SkinStageController {
       cancelAnimationFrame(this.auraFrameId);
       this.auraFrameId = 0;
     }
+  }
+
+  /** Pauses / resumes rendering without moving the stage (e.g. while a full modal covers it). */
+  public setSuspended(suspended: boolean): void {
+    if (this.suspended === suspended) return;
+    this.suspended = suspended;
+    this.container.classList.toggle("is-suspended", suspended);
+    this.updateRenderState();
   }
 
   public updatePositionFromSlot(): void {
@@ -333,6 +354,15 @@ export class SkinStageController {
   ): Promise<void> {
     const reqId = ++this.lastSkinReqId;
     const modelType = model === "slim" ? "slim" : "default";
+    if (skinUrl && skinUrl.startsWith("data:image/")) {
+      // Locally uploaded skin (Cosmetics → Skin Model) – no network round trip
+      try {
+        await this.viewer.loadSkin(skinUrl, { model: modelType });
+      } catch {
+        if (reqId === this.lastSkinReqId) await this.viewer.loadSkin(this.defaultSkin, { model: modelType });
+      }
+      return;
+    }
     if (!skinUrl && !username) {
       await this.viewer.loadSkin(this.defaultSkin, { model: modelType });
       return;

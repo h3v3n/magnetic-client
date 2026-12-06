@@ -271,6 +271,9 @@ pub struct Profile {
     pub last_played: Option<u64>,
     #[serde(default = "default_renderer_backend")]
     pub renderer_backend: String,
+    /// Preset icon id (e.g. "preset:bolt"), image data URL or remote URL (modpacks).
+    #[serde(default)]
+    pub icon: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -722,6 +725,7 @@ pub fn ensure_launcher_structure() -> Result<(), String> {
             custom_client_jar: Some("magnetic-reworked-26.1.2.jar".to_string()),
             last_played: None,
             renderer_backend: "opengl".to_string(),
+            icon: None,
         };
         let profile_26_3 = Profile {
             id: PROFILE_26_3_ID.to_string(),
@@ -735,6 +739,7 @@ pub fn ensure_launcher_structure() -> Result<(), String> {
             custom_client_jar: Some("magnetic-reworked-26.3.jar".to_string()),
             last_played: None,
             renderer_backend: "opengl".to_string(),
+            icon: None,
         };
         let json = serde_json::to_string_pretty(&vec![default_profile, profile_26_3])
             .map_err(|e| e.to_string())?;
@@ -757,6 +762,7 @@ pub fn ensure_launcher_structure() -> Result<(), String> {
                         custom_client_jar: Some("magnetic-reworked-26.1.2.jar".to_string()),
                         last_played: None,
                         renderer_backend: "opengl".to_string(),
+                        icon: None,
                     },
                 );
                 changed = true;
@@ -774,6 +780,7 @@ pub fn ensure_launcher_structure() -> Result<(), String> {
                     custom_client_jar: Some("magnetic-reworked-26.3.jar".to_string()),
                     last_played: None,
                     renderer_backend: "opengl".to_string(),
+                    icon: None,
                 });
                 changed = true;
             }
@@ -1010,7 +1017,7 @@ pub fn detect_java_installations_sync() -> Vec<JavaInstallation> {
     results
 }
 
-fn slugify(input: &str) -> String {
+pub fn slugify(input: &str) -> String {
     let mut out = String::new();
     let mut prev_dash = false;
     for ch in input.trim().to_lowercase().chars() {
@@ -1071,6 +1078,22 @@ pub async fn create_profile(
     mc_version: String,
     loader: String,
 ) -> Result<Profile, String> {
+    let is_magnetic = loader.trim().eq_ignore_ascii_case("fabric")
+        && matches!(mc_version.trim(), "26.3" | "26.1.2");
+    create_profile_record(&name, &mc_version, &loader, None, None, is_magnetic, None)
+}
+
+/// Creates a new isolated profile (directory tree + profiles.json entry) and makes it active.
+/// `inject_client` marks the profile so `prepare_instance` syncs the bundled Magnetic jar into it.
+pub fn create_profile_record(
+    name: &str,
+    mc_version: &str,
+    loader: &str,
+    loader_version: Option<String>,
+    icon: Option<String>,
+    inject_client: bool,
+    id_hint: Option<&str>,
+) -> Result<Profile, String> {
     ensure_launcher_structure()?;
     let trimmed_name = name.trim();
     if trimmed_name.is_empty() {
@@ -1078,23 +1101,26 @@ pub async fn create_profile(
     }
 
     let mut profiles = load_profiles_sync()?;
-    let base_slug = slugify(trimmed_name);
+    let base_slug = slugify(id_hint.unwrap_or(trimmed_name));
+    let root = profiles_dir()?;
     let mut id = base_slug.clone();
     let mut counter = 2;
-    while profiles.iter().any(|p| p.id == id) {
+    while profiles.iter().any(|p| p.id == id) || root.join(&id).exists() {
         id = format!("{}-{}", base_slug, counter);
         counter += 1;
     }
 
-    let profile_dir = profiles_dir()?.join(&id);
+    let profile_dir = root.join(&id);
     let trimmed_mc = mc_version.trim().to_string();
     let norm_loader = loader.trim().to_lowercase();
     if norm_loader == "fabric" {
         seed_profile_default_configs(&profile_dir, &trimmed_mc)?;
-    } else {
-        ensure_profile_subdirs(&profile_dir)?;
     }
-    let auto_custom_jar = if norm_loader == "fabric" && (trimmed_mc == "26.3" || trimmed_mc == "26.1.2") {
+    ensure_profile_subdirs(&profile_dir)?;
+    let auto_custom_jar = if inject_client
+        && norm_loader == "fabric"
+        && (trimmed_mc == "26.3" || trimmed_mc == "26.1.2")
+    {
         Some(format!("magnetic-reworked-{}.jar", trimmed_mc))
     } else {
         None
@@ -1105,13 +1131,14 @@ pub async fn create_profile(
         name: trimmed_name.to_string(),
         mc_version: trimmed_mc,
         loader: norm_loader,
-        loader_version: None,
+        loader_version,
         game_dir: profile_dir.to_string_lossy().to_string(),
         is_default: false,
         created_at: unix_timestamp(),
         custom_client_jar: auto_custom_jar,
         last_played: None,
         renderer_backend: "opengl".to_string(),
+        icon,
     };
 
     profiles.push(new_profile.clone());
@@ -1366,4 +1393,84 @@ pub async fn update_profile_settings(
     save_profiles_sync(&profiles)?;
     crate::bridge::sync_bridge_from_launcher_state();
     Ok(updated)
+}
+
+// ==================== SYSTEM INFO & NATIVE FILE PICKER (launcher UI) ====================
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SystemMemoryInfo {
+    pub total_mb: u32,
+    pub available_mb: u32,
+    pub recommended_min_mb: u32,
+    pub recommended_max_mb: u32,
+}
+
+/// Host RAM for the Settings RAM slider (total / available + the same safe recommendation used for new configs).
+#[tauri::command]
+pub fn get_system_memory() -> SystemMemoryInfo {
+    let sys = System::new_with_specifics(
+        RefreshKind::nothing().with_memory(MemoryRefreshKind::everything()),
+    );
+    let (recommended_min_mb, recommended_max_mb) = compute_dynamic_ram_bounds();
+    SystemMemoryInfo {
+        total_mb: (sys.total_memory() / (1024 * 1024)) as u32,
+        available_mb: (sys.available_memory() / (1024 * 1024)) as u32,
+        recommended_min_mb,
+        recommended_max_mb,
+    }
+}
+
+/// Opens the platform's native "open file" dialog to pick a Java binary (no extra Tauri plugin needed).
+/// Linux: zenity, then kdialog · Windows: PowerShell OpenFileDialog · macOS: osascript.
+/// Returns `None` when the user cancels or no picker is available.
+#[tauri::command]
+pub async fn browse_java_binary() -> Result<Option<String>, String> {
+    tokio::task::spawn_blocking(|| {
+        let attempts: Vec<(&str, Vec<String>)> = if cfg!(target_os = "windows") {
+            vec![(
+                "powershell",
+                vec![
+                    "-NoProfile".into(),
+                    "-STA".into(),
+                    "-Command".into(),
+                    "Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.OpenFileDialog; $d.Title = 'Select java.exe / javaw.exe'; $d.Filter = 'Java (java*.exe)|java*.exe|All files (*.*)|*.*'; if ($d.ShowDialog() -eq 'OK') { $d.FileName }".into(),
+                ],
+            )]
+        } else if cfg!(target_os = "macos") {
+            vec![(
+                "osascript",
+                vec!["-e".into(), "POSIX path of (choose file with prompt \"Select the Java binary\")".into()],
+            )]
+        } else {
+            vec![
+                (
+                    "zenity",
+                    vec!["--file-selection".into(), "--title=Select the Java binary".into()],
+                ),
+                (
+                    "kdialog",
+                    vec!["--getopenfilename".into(), "/usr/lib/jvm".into()],
+                ),
+            ]
+        };
+        for (bin, args) in attempts {
+            let mut cmd = Command::new(bin);
+            cmd.args(&args);
+            #[cfg(target_os = "windows")]
+            {
+                use std::os::windows::process::CommandExt;
+                cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+            }
+            match cmd.output() {
+                Ok(out) => {
+                    let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                    return Ok(if out.status.success() && !path.is_empty() { Some(path) } else { None });
+                }
+                Err(_) => continue, // picker not installed, try the next one
+            }
+        }
+        Err("No native file picker available (install zenity or kdialog), enter the path manually.".to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }

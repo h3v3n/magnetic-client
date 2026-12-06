@@ -261,6 +261,47 @@ pub async fn list_custom_capes() -> Result<Vec<CustomCapeInfo>, String> {
     Ok(out)
 }
 
+/// Imports a local PNG cape into `~/.magnetic-client/cosmetics/capes/` (shared with the client's `custom:` capes)
+/// and returns the refreshed list. `data_base64` may be a raw base64 string or a `data:image/png;base64,` URL.
+#[tauri::command]
+pub async fn import_custom_cape(file_name: String, data_base64: String) -> Result<Vec<CustomCapeInfo>, String> {
+    ensure_launcher_structure()?;
+    let raw = data_base64
+        .split_once("base64,")
+        .map(|(_, b)| b)
+        .unwrap_or(&data_base64)
+        .trim();
+    let bytes = crate::accounts::decode_base64(raw).ok_or("Invalid image data")?;
+    if bytes.len() < 24 || !bytes.starts_with(b"\x89PNG") {
+        return Err("Only PNG cape textures are supported".to_string());
+    }
+    if bytes.len() > 4 * 1024 * 1024 {
+        return Err("Cape texture is too large (max 4 MB)".to_string());
+    }
+    let stem = std::path::Path::new(&file_name)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("cape");
+    let mut safe: String = stem
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .collect();
+    safe.truncate(48);
+    if safe.trim_matches('_').is_empty() {
+        safe = "cape".to_string();
+    }
+    let capes_dir = cosmetics_dir()?.join("capes");
+    fs::create_dir_all(&capes_dir).map_err(|e| e.to_string())?;
+    let mut target = capes_dir.join(format!("{}.png", safe));
+    let mut n = 2;
+    while target.exists() {
+        target = capes_dir.join(format!("{}_{}.png", safe, n));
+        n += 1;
+    }
+    fs::write(&target, &bytes).map_err(|e| e.to_string())?;
+    list_custom_capes().await
+}
+
 // ==================== COSMETICA API + USER LIBRARY + ASSET CACHE ====================
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

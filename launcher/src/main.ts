@@ -1,45 +1,35 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { applyStaticDomTranslations, isPolish, setUiLanguage, tr } from "./i18n";
+import { applyStaticDomTranslations, isPolish, setUiLanguage, tr, translateKey } from "./i18n";
 import { PanoramaBackgroundController } from "./panorama-bg";
-import {
-  getClassicSteveAvatarDataUrl,
-  SkinStageController,
-} from "./skin-stage";
+import { getClassicSteveAvatarDataUrl, SkinStageController } from "./skin-stage";
 import {
   BridgeState,
   BridgeUiTheme,
-  CosmeticCategory,
-  CosmeticPreset,
   CosmeticaCatalogItem,
-  CosmeticaLoadoutResult,
   CosmeticaSearchResult,
   CustomCapeInfo,
   DeviceCodeStartResponse,
   DownloadProgress,
   GameStatusEvent,
+  CreateInstanceResult,
   InstalledMod,
+  InstanceInfo,
   JavaInstallation,
   LauncherConfig,
-  LauncherNotification,
   MicrosoftPollResponse,
   MinecraftAccount,
-  ModCategory,
   ModrinthSearchHit,
   ModrinthSearchResult,
-  ModsMode,
   Profile,
   SelectedCosmetics,
-  SettingsTabId,
-  SocialData,
-  SocialEntry,
   SyncOptimizationReport,
+  SystemMemoryInfo,
   ThemePreset,
-  VersionFilter,
-  ViewId,
 } from "./types";
 
+// ==================== CONSTANTS ====================
 const THEME_PRESETS: ThemePreset[] = [
   { id: "obsidian-white", name: "Obsidian White", accent: "#f4f4f5" },
   { id: "magnetic-crimson", name: "Magnetic Crimson", accent: "#f43f5e" },
@@ -48,14 +38,28 @@ const THEME_PRESETS: ThemePreset[] = [
   { id: "solar-amber", name: "Solar Amber", accent: "#f59e0b" },
 ];
 
-const MC_VERSIONS = ["26.1.2", "26.3", "1.21.4", "1.21.1", "1.20.4", "1.20.1", "1.19.4"];
-const LOADERS = [
-  { value: "fabric", label: "Fabric" },
-  { value: "vanilla", label: "Vanilla" },
-  { value: "quilt", label: "Quilt" },
-  { value: "neoforge", label: "NeoForge" },
-  { value: "forge", label: "Forge" },
+const DEFAULT_PROFILE_IDS = ["magnetic-26.1.2-fabric", "magnetic-26.3-fabric"];
+
+/** Optimization stack shown as status chips (mirrors modrinth.rs CORE_MOD_SLUGS). */
+const OPT_STACK: Array<{ label: string; test: RegExp; vulkanOnly?: boolean; openglOnly?: boolean }> = [
+  { label: "Fabric API", test: /^fabric-api/ },
+  { label: "Sodium", test: /^sodium(?!-extra)/, openglOnly: true },
+  { label: "VulkanMod", test: /^vulkanmod/, vulkanOnly: true },
+  { label: "Sodium Extra", test: /^sodium-extra/, openglOnly: true },
+  { label: "Reese's Options", test: /^reese/, openglOnly: true },
+  { label: "Lithium", test: /^lithium/ },
+  { label: "FerriteCore", test: /^ferrite-?core/ },
+  { label: "ImmediatelyFast", test: /^immediately-?fast/ },
+  { label: "EntityCulling", test: /^entity-?culling/ },
+  { label: "MoreCulling", test: /^more-?culling/ },
+  { label: "Dynamic FPS", test: /^dynamic-?fps/ },
+  { label: "BadOptimizations", test: /^bad-?optimizations/ },
+  { label: "Iris", test: /^iris/, openglOnly: true },
+  { label: "Mod Menu", test: /^mod-?menu/ },
 ];
+
+type OverlayId = "cosmetics" | "versions" | "settings";
+type ToastStatus = "active" | "done" | "error";
 
 interface DropdownOption {
   value: string;
@@ -63,21 +67,28 @@ interface DropdownOption {
   sub?: string;
 }
 
-class AppState {
-  activeView: ViewId = "home";
-  settingsTab: SettingsTabId = "general";
-  versionFilter: VersionFilter = "all";
-  versionsSearch = "";
-  selectedVersionProfileId = "";
-
-  modsMode: ModsMode = "mods";
-  modsCategory: ModCategory = "all";
-  modsTargetProfileId = "";
-  modsResults: ModrinthSearchHit[] = [];
-  modsInstalledInTarget: InstalledMod[] = [];
-
-  cosmeticCategory: CosmeticCategory = "cape";
-  cosmetics: SelectedCosmetics = {
+// ==================== STATE ====================
+const state = {
+  config: {
+    min_ram_mb: 2048,
+    max_ram_mb: 4096,
+    java_path: "java",
+    jvm_args: "",
+    close_on_launch: false,
+    active_profile_id: DEFAULT_PROFILE_IDS[0],
+    ui_language: "en_US",
+  } as LauncherConfig,
+  profiles: [] as Profile[],
+  accounts: [] as MinecraftAccount[],
+  javaInstalls: [] as JavaInstallation[],
+  memory: null as SystemMemoryInfo | null,
+  uiTheme: {
+    theme_id: "obsidian-white",
+    accent_color: "#f4f4f5",
+    blur_strength: 18,
+    dark_glass: true,
+  } as BridgeUiTheme,
+  cosmetics: {
     cape: null,
     hat: null,
     wings: null,
@@ -86,59 +97,29 @@ class AppState {
     skin_username: null,
     skin_url: null,
     skin_model: "classic",
-  };
-  cosmeticPresets: CosmeticPreset[] = [];
-  customCapes: CustomCapeInfo[] = [];
-  cosmeticaCatalog: CosmeticaCatalogItem[] = [];
-  cosmeticaSearchResults: CosmeticaCatalogItem[] = [];
-  cosmeticaSearchPage = 1;
-  cosmeticaEstimatedPages = 1;
-  cosmeticsSearch = "";
-  importedLoadout: CosmeticaLoadoutResult | null = null;
-  presetIndex = 0;
+  } as SelectedCosmetics,
+  customCapes: [] as CustomCapeInfo[],
+  cosmeticaCatalog: [] as CosmeticaCatalogItem[],
+  cosmeticaResults: [] as CosmeticaCatalogItem[],
+  cosmeticaPage: 1,
+  cosmeticaPages: 1,
+  cosmeticsSearch: "",
+  capeSource: "cosmetica" as "cosmetica" | "local",
+  installedMods: [] as InstalledMod[],
+  isLaunching: false,
+  msPollTimer: 0,
+  msVerifyUrl: "",
+  bridgeLastSync: 0,
+};
 
-  config: LauncherConfig = {
-    min_ram_mb: 2048,
-    max_ram_mb: 4096,
-    java_path: "java",
-    jvm_args: "",
-    close_on_launch: false,
-    active_profile_id: "magnetic-26.1.2-fabric",
-    ui_language: "en_US",
-  };
-  profiles: Profile[] = [];
-  javaInstalls: JavaInstallation[] = [];
-  accounts: MinecraftAccount[] = [];
-  uiTheme: BridgeUiTheme = {
-    theme_id: "obsidian-white",
-    accent_color: "#f4f4f5",
-    blur_strength: 18,
-    dark_glass: true,
-  };
-
-  social: SocialData = { my_friend_code: "#MAG-0000", entries: [], messages: [] };
-  friendsTab: "friend" | "group" = "friend";
-  selectedChatTargetId: string | null = null;
-
-  notifications: LauncherNotification[] = [];
-  isLaunching = false;
-  skinWalking = false;
-  msPollTimer: number | null = null;
-  msVerifyUrl = "";
-  promptConfirmHandler: ((value: string) => Promise<void>) | null = null;
-
-  newInstMc = "26.1.2";
-  newInstLoader = "fabric";
-  editInstMc = "26.1.2";
-  editInstLoader = "fabric";
-  editInstRenderer: "opengl" | "vulkan" = "opengl";
-}
-
-const state = new AppState();
 let skinStage: SkinStageController;
+let panoramaBg: PanoramaBackgroundController;
+let openOverlayId: OverlayId | null = null;
+let lastAppliedAccent = "#f4f4f5";
 
-const el = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
+const el = <T extends HTMLElement = HTMLElement>(id: string): T => document.getElementById(id) as T;
 
+// ==================== HELPERS ====================
 function escapeHtml(str: string): string {
   return str
     .replace(/&/g, "&amp;")
@@ -174,38 +155,82 @@ function computeContrastColor(hex: string): string {
   return lum > 0.62 ? "#09090b" : "#f4f4f5";
 }
 
-function formatLastPlayed(ts?: number | null): string {
-  if (!ts) return tr("Never", "Nigdy");
-  const d = new Date(ts * 1000);
-  return d.toLocaleDateString(isPolish() ? "pl-PL" : "en-US", {
-    day: "2-digit",
-    month: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
-}
-
 function formatDownloads(n: number): string {
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
   if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K`;
   return String(n);
 }
 
-// ==================== CUSTOM DARK DROPDOWN ====================
+function formatGb(mb: number): string {
+  const gb = mb / 1024;
+  return `${gb >= 10 || Number.isInteger(gb) ? gb.toFixed(0) : gb.toFixed(1)} GB`;
+}
+
+function setRangeFill(input: HTMLInputElement): void {
+  const min = Number(input.min) || 0;
+  const max = Number(input.max) || 100;
+  const pct = ((Number(input.value) - min) / Math.max(1, max - min)) * 100;
+  input.style.setProperty("--fill", `${Math.max(0, Math.min(100, pct))}%`);
+}
+
+function readFileAsDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ""));
+    reader.onerror = () => reject(reader.error || new Error("read failed"));
+    reader.readAsDataURL(file);
+  });
+}
+
+function loadImage(src: string): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error("invalid image"));
+    img.src = src;
+  });
+}
+
+/** Activates one `[data-<attr>=value]` button inside a container (seg controls, tab bars). */
+function setSegActive(container: HTMLElement | null, attr: string, value: string): void {
+  container?.querySelectorAll<HTMLElement>(`[data-${attr}]`).forEach((b) => {
+    b.classList.toggle("is-active", b.getAttribute(`data-${attr}`) === value);
+  });
+}
+
+/** Wires a tab bar (`data-<tabAttr>`) to panes (`data-<paneAttr>`) inside `scope`. */
+function wireTabs(scope: HTMLElement, barId: string, tabAttr: string, paneAttr: string, onChange?: (tab: string) => void): void {
+  const bar = el(barId);
+  bar.addEventListener("click", (e) => {
+    const btn = (e.target as HTMLElement).closest<HTMLElement>(`[data-${tabAttr}]`);
+    if (!btn) return;
+    const tab = btn.getAttribute(`data-${tabAttr}`) || "";
+    setSegActive(bar, tabAttr, tab);
+    scope.querySelectorAll<HTMLElement>(`[data-${paneAttr}]`).forEach((p) => {
+      p.classList.toggle("is-active", p.getAttribute(`data-${paneAttr}`) === tab);
+    });
+    onChange?.(tab);
+  });
+}
+
+function getActiveProfile(): Profile | undefined {
+  return state.profiles.find((p) => p.id === state.config.active_profile_id) || state.profiles[0];
+}
+
+function getActiveAccount(): MinecraftAccount | undefined {
+  return state.accounts.find((a) => a.active) || state.accounts[0];
+}
+
+// ==================== CUSTOM DROPDOWN ====================
 function renderCustomDropdown(
-  containerId: string,
+  host: HTMLElement,
   options: DropdownOption[],
   selectedValue: string,
   onSelect: (val: string) => void,
-  opts: { openUp?: boolean; placeholder?: string } = {}
+  placeholder: string
 ): void {
-  const host = el<HTMLElement>(containerId);
-  if (!host) return;
-  host.classList.toggle("open-up", Boolean(opts.openUp));
-
-  const current = options.find((o) => o.value === selectedValue) || options[0];
-  const label = current ? current.label : opts.placeholder || tr("Select...", "Wybierz...");
-
+  const current = options.find((o) => o.value === selectedValue);
+  const label = current ? current.label : placeholder;
   host.innerHTML = `
     <button type="button" class="cd-trigger">
       <span class="cd-label">${escapeHtml(label)}</span>
@@ -218,56 +243,128 @@ function renderCustomDropdown(
         <button type="button" class="cd-option ${o.value === selectedValue ? "is-selected" : ""}" data-val="${escapeHtml(o.value)}">
           <span>${escapeHtml(o.label)}</span>
           ${o.sub ? `<span class="cd-opt-sub">${escapeHtml(o.sub)}</span>` : ""}
-        </button>
-      `
+        </button>`
         )
         .join("")}
-    </div>
-  `;
-
-  const trigger = host.querySelector(".cd-trigger") as HTMLButtonElement;
-  const menu = host.querySelector(".cd-menu") as HTMLDivElement;
-
-  trigger.addEventListener("click", (e) => {
+    </div>`;
+  const menu = host.querySelector<HTMLElement>(".cd-menu")!;
+  host.querySelector<HTMLElement>(".cd-trigger")!.addEventListener("click", (e) => {
     e.stopPropagation();
     const wasHidden = menu.classList.contains("is-hidden");
-    document.querySelectorAll(".cd-menu").forEach((m) => m.classList.add("is-hidden"));
-    if (wasHidden) menu.classList.remove("is-hidden");
+    closeDropdowns();
+    if (wasHidden && options.length > 0) menu.classList.remove("is-hidden");
   });
-
-  menu.querySelectorAll(".cd-option").forEach((btn) => {
-    btn.addEventListener("click", (e) => {
-      e.stopPropagation();
-      const val = (btn as HTMLElement).dataset.val || "";
-      menu.classList.add("is-hidden");
-      onSelect(val);
-    });
+  menu.addEventListener("click", (e) => {
+    const opt = (e.target as HTMLElement).closest<HTMLElement>(".cd-option");
+    if (!opt) return;
+    e.stopPropagation();
+    menu.classList.add("is-hidden");
+    onSelect(opt.dataset.val || "");
   });
 }
 
-// ==================== THEME & BRIDGE SYNC ====================
+function closeDropdowns(): void {
+  document.querySelectorAll(".cd-menu").forEach((m) => m.classList.add("is-hidden"));
+}
+
+// ==================== TOASTS ====================
+const toastTimers = new Map<string, number>();
+
+function toast(title: string, detail = "", status: ToastStatus = "done", id?: string, percent?: number): void {
+  const stack = el("toast-stack");
+  const tid = id || `t-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+  let node = stack.querySelector<HTMLElement>(`[data-toast-id="${CSS.escape(tid)}"]`);
+  if (!node) {
+    node = document.createElement("div");
+    node.className = "toast";
+    node.dataset.toastId = tid;
+    node.innerHTML = `<strong></strong><span></span><div class="toast-progress is-hidden"><i></i></div>`;
+    stack.appendChild(node);
+    while (stack.children.length > 4) stack.firstElementChild?.remove();
+  }
+  const toastNode = node;
+  toastNode.classList.remove("is-leaving");
+  toastNode.dataset.status = status;
+  toastNode.querySelector("strong")!.textContent = title;
+  const detailEl = toastNode.querySelector("span")!;
+  detailEl.textContent = detail;
+  detailEl.classList.toggle("is-hidden", !detail);
+  const prog = toastNode.querySelector<HTMLElement>(".toast-progress")!;
+  const showProgress = status === "active" && typeof percent === "number";
+  prog.classList.toggle("is-hidden", !showProgress);
+  if (showProgress) {
+    prog.querySelector<HTMLElement>("i")!.style.transform = `scaleX(${Math.max(0, Math.min(100, percent!)) / 100})`;
+  }
+
+  const prev = toastTimers.get(tid);
+  if (prev) window.clearTimeout(prev);
+  const ttl = status === "active" ? 30000 : status === "error" ? 7000 : 3800;
+  toastTimers.set(
+    tid,
+    window.setTimeout(() => {
+      toastTimers.delete(tid);
+      toastNode.classList.add("is-leaving");
+      window.setTimeout(() => toastNode.remove(), 200);
+    }, ttl)
+  );
+}
+
+// ==================== TOOLTIP ====================
+function setupTooltips(): void {
+  const tip = el("tooltip");
+  let current: HTMLElement | null = null;
+  let showTimer = 0;
+
+  const hide = () => {
+    window.clearTimeout(showTimer);
+    current = null;
+    tip.classList.remove("is-visible");
+  };
+
+  document.addEventListener("pointerover", (e) => {
+    const target = (e.target as HTMLElement).closest<HTMLElement>("[data-tip-i18n]");
+    if (target === current) return;
+    hide();
+    if (!target) return;
+    current = target;
+    showTimer = window.setTimeout(() => {
+      if (current !== target) return;
+      if (target.closest(".account-anchor.is-open")) return;
+      tip.textContent = translateKey(target.dataset.tipI18n || "");
+      const r = target.getBoundingClientRect();
+      const tw = tip.offsetWidth;
+      const th = tip.offsetHeight;
+      let x = r.left + r.width / 2 - tw / 2;
+      x = Math.max(8, Math.min(window.innerWidth - tw - 8, x));
+      let y = r.bottom + 8;
+      if (y + th > window.innerHeight - 8) y = r.top - th - 8;
+      tip.style.transform = `translate3d(${Math.round(x)}px, ${Math.round(y)}px, 0)`;
+      tip.classList.add("is-visible");
+    }, 350);
+  });
+  document.addEventListener("pointerdown", hide, true);
+  window.addEventListener("blur", hide);
+}
+
+// ==================== THEME & BRIDGE ====================
 function applyThemeToCss(theme: BridgeUiTheme): void {
   state.uiTheme = theme;
   const root = document.documentElement;
   const accent = normalizeAccentHex(theme.accent_color);
+  const blur = theme.blur_strength || 18;
   lastAppliedAccent = accent;
   root.style.setProperty("--accent", accent);
   root.style.setProperty("--accent-contrast", computeContrastColor(accent));
   root.style.setProperty("--accent-soft", hexToRgba(accent, 0.14));
   root.style.setProperty("--accent-glow", hexToRgba(accent, 0.38));
-  root.style.setProperty("--blur-px", `${theme.blur_strength || 18}px`);
-  root.style.setProperty(
-    "--glass-bg",
-    theme.dark_glass ? "rgba(12, 13, 18, 0.70)" : "rgba(24, 26, 34, 0.56)"
-  );
+  root.style.setProperty("--blur-px", `${blur}px`);
+  root.style.setProperty("--glass-bg", theme.dark_glass ? "rgba(12, 13, 18, 0.72)" : "rgba(24, 26, 34, 0.56)");
 
   const blurSlider = el<HTMLInputElement>("set-blur-strength");
-  const blurVal = el<HTMLElement>("val-blur-strength");
-  const darkGlass = el<HTMLInputElement>("set-dark-glass");
-  if (blurSlider) blurSlider.value = String(theme.blur_strength || 18);
-  if (blurVal) blurVal.textContent = `${theme.blur_strength || 18} px`;
-  if (darkGlass) darkGlass.checked = Boolean(theme.dark_glass);
-
+  blurSlider.value = String(blur);
+  setRangeFill(blurSlider);
+  el("val-blur-strength").textContent = `${blur} px`;
+  el<HTMLInputElement>("set-dark-glass").checked = Boolean(theme.dark_glass);
   renderThemeSwatches();
 }
 
@@ -275,850 +372,255 @@ async function persistUiTheme(): Promise<void> {
   try {
     const updated = await invoke<BridgeState>("save_bridge_theme", { uiTheme: state.uiTheme });
     applyThemeToCss(updated.ui_theme);
+    markBridgeSynced();
   } catch (err) {
-    pushNotification(tr("Theme error", "Błąd motywu"), String(err), 100, "error");
+    toast(tr("Theme error", "Błąd motywu"), String(err), "error");
   }
 }
 
 function renderThemeSwatches(): void {
-  const grid = el<HTMLElement>("theme-swatches");
-  if (!grid) return;
-  grid.innerHTML = THEME_PRESETS.map(
+  el("theme-swatches").innerHTML = THEME_PRESETS.map(
     (p) => `
-    <button type="button" class="theme-swatch-btn ${state.uiTheme.theme_id === p.id ? "is-active" : ""}" data-theme-id="${p.id}">
-      <span class="swatch-dot" style="background: ${p.accent}"></span>
-      <span>${escapeHtml(p.name)}</span>
-    </button>
-  `
+    <button type="button" class="swatch ${state.uiTheme.theme_id === p.id ? "is-active" : ""}" data-theme-id="${p.id}">
+      <i style="background:${p.accent}"></i><span>${escapeHtml(p.name)}</span>
+    </button>`
   ).join("");
-
-  grid.querySelectorAll(".theme-swatch-btn").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const id = (btn as HTMLElement).dataset.themeId || "obsidian-white";
-      const preset = THEME_PRESETS.find((t) => t.id === id);
-      if (!preset) return;
-      state.uiTheme = { ...state.uiTheme, theme_id: preset.id, accent_color: preset.accent };
-      applyThemeToCss(state.uiTheme);
-      void persistUiTheme();
-    });
-  });
 }
 
-// ==================== NOTIFICATIONS ====================
-function pushNotification(
-  title: string,
-  detail: string,
-  percent: number,
-  status: "active" | "done" | "error",
-  id?: string
-): void {
-  const nid = id || `notif-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-  const idx = state.notifications.findIndex((n) => n.id === nid);
-  const item: LauncherNotification = { id: nid, title, detail, percent, status, timestamp: Date.now() };
-  if (idx >= 0) {
-    state.notifications[idx] = item;
-  } else {
-    state.notifications.unshift(item);
-    if (state.notifications.length > 20) state.notifications.pop();
-  }
-  renderNotifications();
+function markBridgeSynced(): void {
+  state.bridgeLastSync = Date.now();
+  renderBridgeStatus(true);
 }
 
-function renderNotifications(): void {
-  const list = el<HTMLElement>("notifications-list");
-  const dot = el<HTMLElement>("notif-active-dot");
-  const hasActive = state.notifications.some((n) => n.status === "active");
-  dot.classList.toggle("is-hidden", !hasActive);
-
-  if (state.notifications.length === 0) {
-    list.innerHTML = `<div class="muted-sub">${escapeHtml(tr("No active tasks or notifications.", "Brak aktywnych zadań ani powiadomień."))}</div>`;
+function renderBridgeStatus(ok: boolean, error?: string): void {
+  const pill = el("bridge-status");
+  pill.dataset.state = ok ? "ok" : "error";
+  el("bridge-status-text").textContent = ok ? tr("Synced", "Zsynchronizowano") : tr("Error", "Błąd");
+  const detail = el("bridge-status-detail");
+  if (!ok) {
+    detail.textContent = error || "";
     return;
   }
-
-  list.innerHTML = state.notifications
-    .map(
-      (n) => `
-    <div class="notif-item">
-      <div class="row-gap" style="justify-content:space-between">
-        <strong>${escapeHtml(n.title)}</strong>
-        <span class="muted-sub">${n.status === "done" ? "✓" : n.status === "error" ? "✕" : `${Math.round(n.percent)}%`}</span>
-      </div>
-      <div class="muted-sub">${escapeHtml(n.detail)}</div>
-      ${
-        n.status === "active"
-          ? `<div class="progress-track"><div class="progress-fill" style="width:${Math.min(100, n.percent)}%"></div></div>`
-          : ""
-      }
-    </div>
-  `
-    )
-    .join("");
+  const time = state.bridgeLastSync
+    ? new Date(state.bridgeLastSync).toLocaleTimeString(isPolish() ? "pl-PL" : "en-US")
+    : "—";
+  const prof = getActiveProfile();
+  detail.textContent = `${tr("Last update", "Ostatnia aktualizacja")}: ${time}${prof ? ` · ${prof.name}` : ""}`;
 }
 
-// ==================== NAVIGATION & SKIN STAGE ====================
-const VIEW_ORDER: ViewId[] = ["home", "versions", "mods", "cosmetics", "settings"];
-let lastAppliedAccent = "#f4f4f5";
-let viewLeaveTimer = 0;
-
-/** Moves the sliding accent pill under the active top tab. */
-function updateNavIndicator(animate = true): void {
-  const indicator = document.querySelector<HTMLElement>(".top-nav-indicator");
-  const active = document.querySelector<HTMLElement>(".top-tab.is-active");
-  if (!indicator || !active) return;
-  indicator.classList.toggle("no-anim", !animate);
-  indicator.style.width = `${active.offsetWidth}px`;
-  indicator.style.height = `${active.offsetHeight}px`;
-  indicator.style.transform = `translate3d(${active.offsetLeft}px, ${active.offsetTop}px, 0)`;
-  indicator.classList.add("is-ready");
-  if (!animate) {
-    void indicator.offsetWidth; // flush so the next move animates again
-    indicator.classList.remove("no-anim");
+async function refreshBridgeStatus(): Promise<void> {
+  try {
+    const b = await invoke<BridgeState>("get_bridge_state");
+    if (!state.bridgeLastSync) state.bridgeLastSync = Date.now();
+    if (b?.ui_theme && normalizeAccentHex(b.ui_theme.accent_color) !== lastAppliedAccent) applyThemeToCss(b.ui_theme);
+    renderBridgeStatus(true);
+  } catch (err) {
+    renderBridgeStatus(false, String(err));
   }
 }
 
-function switchView(view: ViewId): void {
-  const prev = state.activeView;
-  state.activeView = view;
-  const dir = VIEW_ORDER.indexOf(view) >= VIEW_ORDER.indexOf(prev) ? 1 : -1;
-  document.documentElement.style.setProperty("--view-dir", String(dir));
-  const indicatorReady = document.querySelector(".top-nav-indicator.is-ready") !== null;
-  document.querySelectorAll(".top-tab").forEach((t) => {
-    t.classList.toggle("is-active", (t as HTMLElement).dataset.view === view);
-  });
-  updateNavIndicator(indicatorReady);
-  window.clearTimeout(viewLeaveTimer);
-  document.querySelectorAll(".view").forEach((v) => {
-    const isTarget = (v as HTMLElement).dataset.view === view;
-    const wasActive = v.classList.contains("is-active");
-    v.classList.toggle("is-leaving", wasActive && !isTarget);
-    v.classList.toggle("is-active", isTarget);
-  });
-  viewLeaveTimer = window.setTimeout(() => {
-    document.querySelectorAll(".view.is-leaving").forEach((v) => v.classList.remove("is-leaving"));
-  }, 450);
+// ==================== OVERLAYS ====================
+function openOverlay(id: OverlayId): void {
+  closeAccountPopover();
+  if (openOverlayId === id) return;
+  if (openOverlayId) closeOverlay();
+  openOverlayId = id;
+  const node = el(`overlay-${id}`);
+  node.classList.add("is-open");
+  node.setAttribute("aria-hidden", "false");
 
-  // Bottom launch bar is present on Home & Ustawienia
-  const showLaunchBar = view === "home" || view === "settings";
-  el<HTMLElement>("bottom-launch-bar").classList.toggle("is-hidden", !showLaunchBar);
-
-  if (view === "home") {
-    skinStage.syncToSlot(el<HTMLElement>("home-skin-slot"));
-  } else if (view === "cosmetics") {
-    skinStage.syncToSlot(el<HTMLElement>("cosmetics-skin-slot"));
-    if (state.cosmeticaCatalog.length === 0) {
-      void Promise.all([
-        invoke<CustomCapeInfo[]>("list_custom_capes"),
-        invoke<CosmeticaCatalogItem[]>("cosmetica_get_catalog"),
-      ]).then(([capes, catalog]) => {
-        state.customCapes = capes;
-        state.cosmeticaCatalog = catalog;
-        skinStage.setCustomCapes(capes);
-        skinStage.setCosmeticaCatalog(catalog);
-        renderCosmeticsView();
-      }).catch(() => {});
-    } else {
-      renderCosmeticsView();
-    }
-    if (state.cosmeticaSearchResults.length === 0) {
-      void searchCosmeticaNow(1);
-    }
-  } else if (view === "settings") {
-    skinStage.syncToSlot(el<HTMLElement>("settings-skin-slot"));
+  if (id === "cosmetics") {
+    document.body.classList.add("cosmetics-open");
+    skinStage.syncToSlot(el("cosmetics-skin-slot"));
+    renderCosmetics();
+    renderSkinPane();
   } else {
-    skinStage.syncToSlot(null);
-  }
-
-  if (view === "mods") {
-    void refreshTargetMods();
-    if (state.modsResults.length === 0) void searchModrinthNow();
-  } else if (view === "versions") {
-    renderVersionsView();
+    // Opaque modal covers the stage → stop the WebGL loop entirely
+    skinStage.setSuspended(true);
+    if (id === "versions") {
+      openHub();
+    } else {
+      populateSettings();
+      void refreshBridgeStatus();
+    }
   }
 }
 
-// ==================== PROFILES & LAUNCH BAR ====================
-function getActiveProfile(): Profile | undefined {
-  return state.profiles.find((p) => p.id === state.config.active_profile_id) || state.profiles[0];
-}
-
-function renderProfilesEverywhere(): void {
-  const active = getActiveProfile();
-  if (active) {
-    el<HTMLElement>("home-mc-ver").textContent = active.mc_version;
-    el<HTMLElement>("home-loader-pill").textContent = active.loader.toUpperCase();
-    el<HTMLElement>("home-ram-pill").textContent = `${state.config.max_ram_mb} MB RAM`;
-    el<HTMLElement>("home-profile-title").textContent = active.name;
-    if (!state.selectedVersionProfileId) state.selectedVersionProfileId = active.id;
-    if (!state.modsTargetProfileId) state.modsTargetProfileId = active.id;
-  }
-
-  const profileOpts: DropdownOption[] = state.profiles.map((p) => ({
-    value: p.id,
-    label: p.name,
-    sub: `${p.mc_version} • ${p.loader}`,
-  }));
-
-  renderCustomDropdown(
-    "launch-profile-dropdown",
-    profileOpts,
-    state.config.active_profile_id,
-    async (profileId) => {
-      state.config = await invoke<LauncherConfig>("set_active_profile", { profileId });
-      renderProfilesEverywhere();
-    },
-    { openUp: true, placeholder: tr("Select version / profile", "Wybierz wersję / profil") }
-  );
-
-  renderCustomDropdown(
-    "mods-target-dropdown",
-    profileOpts,
-    state.modsTargetProfileId,
-    (profileId) => {
-      state.modsTargetProfileId = profileId;
-      renderProfilesEverywhere();
-      void refreshTargetMods();
-    },
-    { placeholder: tr("Select target profile", "Wybierz profil docelowy") }
-  );
-
-  renderVersionsView();
-}
-
-function renderVersionsView(): void {
-  const listEl = el<HTMLElement>("versions-instance-list");
-  if (!listEl) return;
-
-  const q = state.versionsSearch.trim().toLowerCase();
-  const filtered = state.profiles.filter((p) => {
-    if (state.versionFilter === "magnetic" && !p.is_default && !p.custom_client_jar) return false;
-    if (state.versionFilter === "custom" && p.is_default) return false;
-    if (state.versionFilter === "modpacks" && (p.is_default || p.loader === "vanilla")) return false;
-    if (q && !p.name.toLowerCase().includes(q) && !p.mc_version.toLowerCase().includes(q)) return false;
-    return true;
-  });
-
-  if (!filtered.some((p) => p.id === state.selectedVersionProfileId) && filtered[0]) {
-    state.selectedVersionProfileId = filtered[0].id;
-  }
-
-  listEl.innerHTML =
-    filtered.length === 0
-      ? `<div class="muted-sub" style="padding:14px">${escapeHtml(tr("No instances match your filters.", "Brak instancji spełniających kryteria."))}</div>`
-      : filtered
-          .map(
-            (p) => `
-      <div class="instance-card ${p.id === state.selectedVersionProfileId ? "is-selected" : ""}" data-pid="${escapeHtml(p.id)}">
-        <div>
-          <div class="instance-title">${escapeHtml(p.name)}</div>
-          <div class="instance-sub">MC ${escapeHtml(p.mc_version)} • ${escapeHtml(p.loader.toUpperCase())}${p.mc_version === "26.1.2" && p.loader === "fabric" ? ` • ${p.renderer_backend === "vulkan" ? "Vulkan" : "OpenGL"}` : ""}</div>
-        </div>
-        <span class="meta-pill">${p.is_default ? "Magnetic" : tr("Custom", "Własny")}</span>
-      </div>
-    `
-          )
-          .join("");
-
-  listEl.querySelectorAll(".instance-card").forEach((card) => {
-    card.addEventListener("click", () => {
-      state.selectedVersionProfileId = (card as HTMLElement).dataset.pid || "";
-      renderVersionsView();
-    });
-  });
-
-  const sel = state.profiles.find((p) => p.id === state.selectedVersionProfileId) || getActiveProfile();
-  if (sel) {
-    el<HTMLElement>("version-banner-tag").textContent = sel.is_default ? "MAGNETIC CLIENT" : tr("CUSTOM PROFILE", "PROFIL WŁASNY");
-    el<HTMLElement>("version-detail-title").textContent = sel.name;
-    el<HTMLElement>("version-detail-sub").textContent = sel.game_dir;
-    el<HTMLElement>("version-pill-mc").textContent = sel.mc_version;
-    el<HTMLElement>("version-pill-loader").textContent = sel.loader.toUpperCase();
-    el<HTMLElement>("version-pill-played").textContent = formatLastPlayed(sel.last_played);
-    el<HTMLElement>("btn-version-delete").classList.toggle("is-hidden", sel.is_default);
+function closeOverlay(): void {
+  if (!openOverlayId) return;
+  const id = openOverlayId;
+  openOverlayId = null;
+  const node = el(`overlay-${id}`);
+  node.classList.remove("is-open");
+  node.setAttribute("aria-hidden", "true");
+  closeDropdowns();
+  if (id === "cosmetics") {
+    document.body.classList.remove("cosmetics-open");
+    skinStage.syncToSlot(el("home-skin-slot"));
+  } else {
+    skinStage.setSuspended(false);
   }
 }
 
 // ==================== ACCOUNTS ====================
-function renderAccountsEverywhere(): void {
-  const active = state.accounts.find((a) => a.active) || state.accounts[0];
-  const avatarEl = el<HTMLImageElement>("top-account-avatar");
-  const nameEl = el<HTMLElement>("top-account-name");
-  const typeEl = el<HTMLElement>("top-account-type");
+function toggleAccountPopover(force?: boolean): void {
+  const anchor = document.querySelector<HTMLElement>(".account-anchor")!;
+  const open = force ?? !anchor.classList.contains("is-open");
+  anchor.classList.toggle("is-open", open);
+  el("account-popover").setAttribute("aria-hidden", open ? "false" : "true");
+  if (open) el("tooltip").classList.remove("is-visible");
+}
 
+function closeAccountPopover(): void {
+  toggleAccountPopover(false);
+}
+
+function avatarUrl(name: string): string {
+  return `https://mc-heads.net/avatar/${encodeURIComponent(name)}/32`;
+}
+
+function renderAccounts(): void {
+  const active = getActiveAccount();
+  const avatar = el<HTMLImageElement>("account-avatar");
+  avatar.onerror = () => {
+    avatar.onerror = null;
+    avatar.src = getClassicSteveAvatarDataUrl();
+  };
   if (active) {
-    nameEl.textContent = active.username;
-    typeEl.textContent = active.account_type === "microsoft" ? "Microsoft" : "Offline";
-    avatarEl.src = `https://mc-heads.net/avatar/${encodeURIComponent(active.username)}/32`;
-    avatarEl.onerror = () => {
-      avatarEl.src = getClassicSteveAvatarDataUrl();
-    };
-    void skinStage.applySkin(active.skin_url, active.slim ? "slim" : "classic", active.username, active.uuid);
+    el("account-name").textContent = active.username;
+    el("account-type").textContent = active.account_type === "microsoft" ? "Microsoft" : "Offline";
+    avatar.src = avatarUrl(active.username);
   } else {
-    nameEl.textContent = "Steve";
-    typeEl.textContent = tr("No account", "Brak konta");
-    avatarEl.src = getClassicSteveAvatarDataUrl();
-    void skinStage.applySkin(null, "classic", null, null);
+    el("account-name").textContent = tr("No account", "Brak konta");
+    el("account-type").textContent = tr("Add an account", "Dodaj konto");
+    avatar.src = getClassicSteveAvatarDataUrl();
   }
 
-  const renderAccList = (containerId: string) => {
-    const box = el<HTMLElement>(containerId);
-    if (!box) return;
-    if (state.accounts.length === 0) {
-      box.innerHTML = `<div class="muted-sub">${escapeHtml(tr("No saved accounts. Add an Offline or Microsoft account.", "Brak zapisanych kont. Dodaj konto Offline lub Microsoft."))}</div>`;
-      return;
-    }
-    box.innerHTML = state.accounts
+  const list = el("account-list");
+  if (state.accounts.length === 0) {
+    list.innerHTML = `<div class="empty">${escapeHtml(tr("No saved accounts yet.", "Brak zapisanych kont."))}</div>`;
+  } else {
+    list.innerHTML = state.accounts
       .map(
-        (acc) => `
-      <div class="account-row ${acc.active ? "is-active" : ""}">
-        <div>
-          <strong>${escapeHtml(acc.username)}</strong>
-          <div class="muted-sub">${acc.account_type === "microsoft" ? "Microsoft OAuth" : "Offline"}</div>
-        </div>
-        <div class="row-gap">
-          ${
-            acc.active
-              ? `<span class="meta-pill is-accent">${escapeHtml(tr("Active", "Aktywne"))}</span>`
-              : `<button class="mini-btn btn-use-acc" data-aid="${escapeHtml(acc.id)}">${escapeHtml(tr("Select", "Wybierz"))}</button>`
-          }
-          <button class="mini-btn btn-del-acc" data-aid="${escapeHtml(acc.id)}">✕</button>
-        </div>
-      </div>
-    `
+        (a) => `
+      <div class="account-row ${a.active ? "is-active" : ""}" data-aid="${escapeHtml(a.id)}" role="button" tabindex="0">
+        <img src="${avatarUrl(a.username)}" alt="" />
+        <span class="account-row-meta">
+          <strong>${escapeHtml(a.username)}</strong>
+          <span>${a.account_type === "microsoft" ? "Microsoft" : "Offline"}${a.active ? ` · ${escapeHtml(tr("Active", "Aktywne"))}` : ""}</span>
+        </span>
+        <button class="row-remove" data-remove-aid="${escapeHtml(a.id)}" aria-label="Remove">
+          <svg viewBox="0 0 12 12"><path d="m3 3 6 6M9 3 3 9" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+        </button>
+      </div>`
       )
       .join("");
+    const steve = getClassicSteveAvatarDataUrl();
+    list.querySelectorAll<HTMLImageElement>("img").forEach((img) => {
+      img.addEventListener("error", () => (img.src = steve), { once: true });
+    });
+  }
+  applyCurrentSkin();
+}
 
-    box.querySelectorAll(".btn-use-acc").forEach((b) => {
-      b.addEventListener("click", async () => {
-        state.accounts = await invoke<MinecraftAccount[]>("set_active_account", {
-          accountId: (b as HTMLElement).dataset.aid,
-        });
-        renderAccountsEverywhere();
-      });
-    });
-    box.querySelectorAll(".btn-del-acc").forEach((b) => {
-      b.addEventListener("click", async () => {
-        state.accounts = await invoke<MinecraftAccount[]>("remove_account", {
-          accountId: (b as HTMLElement).dataset.aid,
-        });
-        renderAccountsEverywhere();
-      });
-    });
+/** Uploaded skin (data URL) wins; otherwise the active account's skin. */
+function applyCurrentSkin(): void {
+  const model = state.cosmetics.skin_model === "slim" ? "slim" : "classic";
+  if (state.cosmetics.skin_url && state.cosmetics.skin_url.startsWith("data:image/")) {
+    void skinStage.applySkin(state.cosmetics.skin_url, model);
+    return;
+  }
+  const acc = getActiveAccount();
+  if (acc) void skinStage.applySkin(acc.skin_url, model, acc.username, acc.uuid);
+  else void skinStage.applySkin(null, model, null, null);
+}
+
+/** On account change without an uploaded skin, follow the account's arm model. */
+async function syncModelToAccount(): Promise<void> {
+  const acc = getActiveAccount();
+  if (!acc || state.cosmetics.skin_url) return;
+  const model = acc.slim ? "slim" : "classic";
+  if (state.cosmetics.skin_model === model) return;
+  state.cosmetics.skin_model = model;
+  await saveCosmetics();
+}
+
+function stopMsPolling(): void {
+  if (state.msPollTimer) window.clearTimeout(state.msPollTimer);
+  state.msPollTimer = 0;
+}
+
+async function startMicrosoftLogin(): Promise<void> {
+  stopMsPolling();
+  const btn = el<HTMLButtonElement>("btn-ms-login");
+  btn.disabled = true;
+  const fail = (detail: string) => {
+    stopMsPolling();
+    btn.disabled = false;
+    el("ms-login-box").classList.add("is-hidden");
+    toast(tr("Microsoft login failed", "Logowanie Microsoft nie powiodło się"), detail, "error");
   };
-
-  renderAccList("modal-accounts-list");
-  renderAccList("settings-accounts-list");
-}
-
-// ==================== MODS & KREATOR PACZKI ====================
-async function refreshTargetMods(): Promise<void> {
-  const pid = state.modsTargetProfileId || state.config.active_profile_id;
   try {
-    state.modsInstalledInTarget = await invoke<InstalledMod[]>("get_installed_mods", { profileId: pid });
-    renderModsCart();
-    renderModsResults();
-  } catch (err) {
-    pushNotification(tr("Mod list error", "Błąd listy modów"), String(err), 100, "error");
-  }
-}
-
-function renderModsCart(): void {
-  const list = el<HTMLElement>("mods-cart-list");
-  const sub = el<HTMLElement>("mods-cart-subtitle");
-  const targetProf = state.profiles.find((p) => p.id === state.modsTargetProfileId);
-  sub.textContent = tr(
-    `${state.modsInstalledInTarget.length} files in: ${targetProf?.name || "profile"}`,
-    `${state.modsInstalledInTarget.length} plików w: ${targetProf?.name || "profil"}`
-  );
-
-  if (state.modsInstalledInTarget.length === 0) {
-    list.innerHTML = `<div class="muted-sub">${escapeHtml(tr("No mods in this instance. Install mods from the list on the left.", "Brak modów w tej instancji. Zainstaluj mody z listy po lewej."))}</div>`;
-    return;
-  }
-
-  list.innerHTML = state.modsInstalledInTarget
-    .map(
-      (m) => `
-    <div class="cart-item">
-      <div class="cart-item-name" title="${escapeHtml(m.file_name)}">
-        ${escapeHtml(m.display_name)}
-        ${m.is_magnetic_core ? `<span class="muted-sub"> (Core)</span>` : ""}
-      </div>
-      <div class="cart-item-actions">
-        <label class="toggle-switch" title="${escapeHtml(tr("Enable / Disable mod", "Włącz / Wyłącz mod"))}">
-          <input type="checkbox" class="cart-mod-toggle" data-fname="${escapeHtml(m.file_name)}" ${m.enabled ? "checked" : ""} />
-          <span class="toggle-slider"></span>
-        </label>
-        ${
-          m.is_magnetic_core
-            ? ""
-            : `<button class="mini-btn cart-mod-del" data-fname="${escapeHtml(m.file_name)}" title="${escapeHtml(tr("Remove", "Usuń"))}">✕</button>`
-        }
-      </div>
-    </div>
-  `
-    )
-    .join("");
-
-  const pid = state.modsTargetProfileId || state.config.active_profile_id;
-  list.querySelectorAll(".cart-mod-toggle").forEach((inp) => {
-    inp.addEventListener("change", async () => {
-      const fname = (inp as HTMLInputElement).dataset.fname!;
-      const enabled = (inp as HTMLInputElement).checked;
-      state.modsInstalledInTarget = await invoke<InstalledMod[]>("toggle_mod", {
-        profileId: pid,
-        fileName: fname,
-        enabled,
-      });
-      renderModsCart();
-    });
-  });
-
-  list.querySelectorAll(".cart-mod-del").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      const fname = (btn as HTMLElement).dataset.fname!;
-      state.modsInstalledInTarget = await invoke<InstalledMod[]>("delete_installed_mod", {
-        profileId: pid,
-        fileName: fname,
-      });
-      renderModsCart();
-      renderModsResults();
-    });
-  });
-}
-
-async function searchModrinthNow(): Promise<void> {
-  const resultsEl = el<HTMLElement>("mods-results-list");
-  resultsEl.innerHTML = `<div class="muted-sub" style="padding:14px">${escapeHtml(tr("Searching Modrinth...", "Wyszukiwanie na Modrinth..."))}</div>`;
-
-  const query = el<HTMLInputElement>("mods-search-input").value.trim();
-  const targetProf = state.profiles.find((p) => p.id === state.modsTargetProfileId) || getActiveProfile();
-
-  let projectType = "mod";
-  let catFacet: string | null = null;
-  if (state.modsMode === "modpacks") {
-    projectType = "modpack";
-  } else if (state.modsCategory === "shaders") {
-    projectType = "shader";
-  } else if (state.modsCategory !== "all") {
-    catFacet = state.modsCategory === "hud" ? "utility" : state.modsCategory;
-  }
-
-  try {
-    const res = await invoke<ModrinthSearchResult>("search_modrinth", {
-      query,
-      mcVersion: targetProf?.mc_version || "26.1.2",
-      loader: targetProf?.loader || "fabric",
-      projectType,
-      category: catFacet,
-      sort: "downloads",
-      limit: 24,
-      offset: 0,
-    });
-    state.modsResults = res.hits;
-    renderModsResults();
-  } catch (err) {
-    resultsEl.innerHTML = `<div class="muted-sub" style="padding:14px">${escapeHtml(tr("Modrinth error", "Błąd Modrinth"))}: ${escapeHtml(String(err))}</div>`;
-  }
-}
-
-function renderModsResults(): void {
-  const resultsEl = el<HTMLElement>("mods-results-list");
-  if (state.modsResults.length === 0) {
-    resultsEl.innerHTML = `<div class="muted-sub" style="padding:14px">${escapeHtml(tr("No results. Enter a query or change category.", "Brak wyników. Wpisz frazę lub zmień kategorię."))}</div>`;
-    return;
-  }
-
-  const installedNames = new Set(state.modsInstalledInTarget.map((m) => m.file_name.toLowerCase()));
-
-  resultsEl.innerHTML = state.modsResults
-    .map((hit) => {
-      const slugNorm = hit.slug.replace(/-/g, "").toLowerCase();
-      const isInstalled = Array.from(installedNames).some((fn) => fn.replace(/-/g, "").includes(slugNorm));
-      const mcVer = hit.versions[hit.versions.length - 1] || "26.1.2";
-      return `
-      <div class="mod-card">
-        <div class="mod-card-left">
-          <img class="mod-icon" src="${escapeHtml(hit.icon_url || "")}" alt="" onerror="this.style.visibility='hidden'" />
-          <div class="mod-meta">
-            <div class="mod-title">${escapeHtml(hit.title)}</div>
-            <div class="mod-desc">${escapeHtml(hit.description)}</div>
-            <div class="mod-stats">${escapeHtml(tr("Author", "Autor"))}: ${escapeHtml(hit.author)} • ${formatDownloads(hit.downloads)} ${escapeHtml(tr("downloads", "pobrań"))} • MC ${escapeHtml(mcVer)}</div>
-          </div>
-        </div>
-        <button class="${isInstalled ? "btn-secondary" : "btn-accent-sm"} btn-install-mod"
-                data-pid="${escapeHtml(hit.project_id)}"
-                data-ptype="${escapeHtml(hit.project_type)}"
-                data-title="${escapeHtml(hit.title)}">
-          ${isInstalled ? tr("Installed ✓", "Zainstalowano ✓") : tr("Install", "Zainstaluj")}
-        </button>
-      </div>
-    `;
-    })
-    .join("");
-
-  resultsEl.querySelectorAll(".btn-install-mod").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      const b = btn as HTMLButtonElement;
-      const projectId = b.dataset.pid!;
-      const projectType = b.dataset.ptype || "mod";
-      const title = b.dataset.title || projectId;
-      const targetId = state.modsTargetProfileId || state.config.active_profile_id;
-
-      b.disabled = true;
-      b.textContent = tr("Downloading...", "Pobieranie...");
-      pushNotification(`Modrinth: ${title}`, tr("Downloading to selected instance...", "Pobieranie do wybranej instancji..."), 35, "active", `dl-${projectId}`);
-
-      try {
-        await invoke("install_modrinth_project", {
-          profileId: targetId,
-          projectId,
-          projectType,
-        });
-        pushNotification(`${tr("Installed", "Zainstalowano")}: ${title}`, tr("File saved in mods/ folder", "Plik zapisany w folderze mods/"), 100, "done", `dl-${projectId}`);
-        await refreshTargetMods();
-      } catch (err) {
-        pushNotification(`${tr("Error", "Błąd")}: ${title}`, String(err), 100, "error", `dl-${projectId}`);
-        b.disabled = false;
-        b.textContent = tr("Install", "Zainstaluj");
-      }
-    });
-  });
-}
-
-// ==================== COSMETICS ====================
-let lastCosmeticsGridKey = "";
-let cosmeticThumbObserver: IntersectionObserver | null = null;
-const pendingThumbItems = new Map<string, CosmeticaCatalogItem>();
-let cosmeticsGridDelegated = false;
-
-function updateCosmeticEquippedUi(): void {
-  const grid = el<HTMLElement>("cosmetics-grid");
-  const equippedId = state.cosmetics[state.cosmeticCategory];
-  grid.querySelectorAll<HTMLElement>(".cosmetic-card").forEach((card) => {
-    const cid = card.dataset.cid || "";
-    const eq = equippedId === cid;
-    card.classList.toggle("is-equipped", eq);
-    const btn = card.querySelector<HTMLButtonElement>(".btn-equip-cosmetic");
-    if (btn) {
-      btn.className = `${eq ? "btn-secondary" : "btn-accent-sm"} btn-equip-cosmetic`;
-      btn.textContent = eq ? tr("Unequip", "Zdejmij") : tr("Equip", "Wyposaż");
-    }
-  });
-  const curPreset = state.cosmeticPresets[state.presetIndex];
-  el<HTMLElement>("preset-current-name").textContent = curPreset ? curPreset.name : tr("Custom Loadout", "Własny zestaw");
-}
-
-function ensureCosmeticsGridDelegation(): void {
-  if (cosmeticsGridDelegated) return;
-  cosmeticsGridDelegated = true;
-  const grid = el<HTMLElement>("cosmetics-grid");
-  grid.addEventListener("click", async (e) => {
-    const target = e.target as HTMLElement | null;
-    if (!target) return;
-    if (target.closest("#btn-cosmetica-load-more")) {
-      void searchCosmeticaNow(state.cosmeticaSearchPage + 1);
-      return;
-    }
-    const btn = target.closest(".btn-equip-cosmetic") as HTMLElement | null;
-    if (!btn) return;
-    const cid = btn.dataset.cid;
-    if (!cid) return;
-    const cur = state.cosmetics[state.cosmeticCategory];
-    state.cosmetics[state.cosmeticCategory] = cur === cid ? null : cid;
-    updateCosmeticEquippedUi();
-    state.cosmetics = await invoke<SelectedCosmetics>("save_cosmetics", { cosmetics: state.cosmetics });
-    skinStage.applyCosmetics(state.cosmetics);
-    updateCosmeticEquippedUi();
-  });
-}
-
-function renderCosmeticsView(): void {
-  ensureCosmeticsGridDelegation();
-  const labels: Record<CosmeticCategory, string> = {
-    cape: tr("Capes", "Peleryny"),
-    wings: tr("Wings", "Skrzydła"),
-    hat: tr("Hats", "Nakrycia głowy"),
-    shoulder: tr("Accessories", "Dodatki"),
-    aura: tr("Auras", "Aury"),
-  };
-  el<HTMLElement>("cosmetics-cat-title").textContent = labels[state.cosmeticCategory];
-
-  const banner = el<HTMLElement>("cosmetica-import-banner");
-  const bannerText = el<HTMLElement>("cosmetica-import-text");
-  if (banner && bannerText) {
-    if (state.importedLoadout) {
-      banner.classList.remove("is-hidden");
-      bannerText.textContent = tr(
-        `Cosmetica: ${state.importedLoadout.username} (${state.importedLoadout.items.length} items)`,
-        `Cosmetica: ${state.importedLoadout.username} (${state.importedLoadout.items.length} elementów)`
-      );
-    } else {
-      banner.classList.add("is-hidden");
-    }
-  }
-
-  const source =
-    state.cosmeticaSearchResults.length > 0
-      ? state.cosmeticaSearchResults
-      : state.cosmeticaCatalog.filter((c) => c.category === state.cosmeticCategory);
-
-  const filter = state.cosmeticsSearch.trim().toLowerCase();
-  const seen = new Set<string>();
-  const cards: Array<{ id: string; name: string; desc: string; thumbUrl: string | null; rawItem: CosmeticaCatalogItem | null }> = [];
-
-  for (const item of source) {
-    if (seen.has(item.id)) continue;
-    seen.add(item.id);
-    const cachedThumb = skinStage.getCachedAssets(item.id)?.thumbnailDataUrl ?? null;
-    cards.push({
-      id: item.id,
-      name: item.name,
-      desc: item.description || `Cosmetica • ${item.id}`,
-      thumbUrl: cachedThumb,
-      rawItem: item,
-    });
-  }
-
-  if (state.cosmeticCategory === "cape") {
-    for (const c of state.customCapes) {
-      if (filter && !c.name.toLowerCase().includes(filter)) continue;
-      cards.push({
-        id: c.id,
-        name: c.name,
-        desc: tr("Custom PNG cape (~/.magnetic-client/cosmetics/capes/)", "Własna peleryna PNG (~/.magnetic-client/cosmetics/capes/)"),
-        thumbUrl: c.data_url,
-        rawItem: null,
-      });
-    }
-  }
-
-  const hasMore = state.cosmeticaSearchResults.length > 0 && state.cosmeticaSearchPage < state.cosmeticaEstimatedPages;
-  const gridKey = `${isPolish() ? "pl" : "en"}|${state.cosmeticCategory}|${filter}|${hasMore ? state.cosmeticaSearchPage : 0}|${cards.map((c) => c.id).join(",")}`;
-  if (gridKey === lastCosmeticsGridKey) {
-    updateCosmeticEquippedUi();
-    return;
-  }
-  lastCosmeticsGridKey = gridKey;
-
-  const grid = el<HTMLElement>("cosmetics-grid");
-  const equippedId = state.cosmetics[state.cosmeticCategory];
-
-  if (cosmeticThumbObserver) {
-    cosmeticThumbObserver.disconnect();
-  }
-  pendingThumbItems.clear();
-
-  const cardsHtml = cards
-    .map((item) => {
-      const eq = equippedId === item.id;
-      if (!item.thumbUrl && item.rawItem && (item.rawItem.thumbnailUrl || item.rawItem.textureUrl)) {
-        pendingThumbItems.set(item.id, item.rawItem);
-      }
-      const imgHtml = item.thumbUrl
-        ? `<img class="cosmetic-swatch-img" loading="lazy" decoding="async" src="${escapeHtml(item.thumbUrl)}" alt="" />`
-        : "";
-      return `
-      <div class="cosmetic-card ${eq ? "is-equipped" : ""}" data-cid="${escapeHtml(item.id)}">
-        <div>
-          <div class="cosmetic-swatch" data-swatch-id="${escapeHtml(item.id)}">${imgHtml}</div>
-          <div class="cosmetic-name" style="margin-top:8px">${escapeHtml(item.name)}</div>
-          <div class="cosmetic-desc">${escapeHtml(item.desc)}</div>
-        </div>
-        <button class="${eq ? "btn-secondary" : "btn-accent-sm"} btn-equip-cosmetic" data-cid="${escapeHtml(item.id)}">
-          ${eq ? tr("Unequip", "Zdejmij") : tr("Equip", "Wyposaż")}
-        </button>
-      </div>
-    `;
-    })
-    .join("");
-
-  const moreHtml = hasMore
-    ? `<div style="grid-column: 1 / -1; display:flex; justify-content:center; padding-top:6px;">
-         <button id="btn-cosmetica-load-more" class="btn-secondary">${escapeHtml(tr(`Load more from Cosmetica (page ${state.cosmeticaSearchPage + 1})`, `Załaduj więcej z Cosmetica (str. ${state.cosmeticaSearchPage + 1})`))}</button>
-       </div>`
-    : "";
-
-  grid.innerHTML = cardsHtml + moreHtml;
-
-  if (pendingThumbItems.size > 0) {
-    const scrollRoot = grid.closest(".cosmetics-grid-wrap");
-    cosmeticThumbObserver = new IntersectionObserver(
-      (entries, obs) => {
-        for (const entry of entries) {
-          if (!entry.isIntersecting) continue;
-          const sw = entry.target as HTMLElement;
-          obs.unobserve(sw);
-          const id = sw.dataset.swatchId;
-          if (!id) continue;
-          const raw = pendingThumbItems.get(id);
-          if (!raw) continue;
-          pendingThumbItems.delete(id);
-          void skinStage.fetchItemAssets(raw).then((assets) => {
-            if (!assets?.thumbnailDataUrl || !sw.isConnected) return;
-            if (sw.childElementCount === 0) {
-              const img = document.createElement("img");
-              img.className = "cosmetic-swatch-img";
-              img.loading = "lazy";
-              img.decoding = "async";
-              img.alt = "";
-              img.src = assets.thumbnailDataUrl;
-              sw.appendChild(img);
-            }
-          });
-        }
-      },
-      { root: scrollRoot, rootMargin: "220px 0px" }
+    const resp = await invoke<DeviceCodeStartResponse>("start_microsoft_login");
+    state.msVerifyUrl = resp.verification_uri;
+    el("ms-login-box").classList.remove("is-hidden");
+    el("ms-user-code").textContent = resp.user_code;
+    el("ms-login-msg").textContent = tr(
+      `Open ${resp.verification_uri} and enter this code:`,
+      `Otwórz ${resp.verification_uri} i wpisz ten kod:`
     );
-    grid.querySelectorAll<HTMLElement>(".cosmetic-swatch").forEach((sw) => {
-      const id = sw.dataset.swatchId;
-      if (id && pendingThumbItems.has(id)) {
-        cosmeticThumbObserver!.observe(sw);
+    const interval = Math.max(2, resp.interval || 5) * 1000;
+    const poll = async () => {
+      try {
+        const res = await invoke<MicrosoftPollResponse>("poll_microsoft_login", { deviceCode: resp.device_code });
+        if (res.status === "pending") {
+          state.msPollTimer = window.setTimeout(poll, interval);
+          return;
+        }
+        if (res.status !== "success") {
+          fail(res.message);
+          return;
+        }
+        stopMsPolling();
+        btn.disabled = false;
+        el("ms-login-box").classList.add("is-hidden");
+        state.accounts = await invoke<MinecraftAccount[]>("get_accounts");
+        await syncModelToAccount();
+        renderAccounts();
+        toast(tr("Signed in", "Zalogowano"), res.account?.username || "");
+      } catch (err) {
+        fail(String(err));
       }
-    });
-  }
-
-  const curPreset = state.cosmeticPresets[state.presetIndex];
-  el<HTMLElement>("preset-current-name").textContent = curPreset ? curPreset.name : tr("Custom Loadout", "Własny zestaw");
-}
-
-async function searchCosmeticaNow(page: number): Promise<void> {
-  try {
-    const res = await invoke<CosmeticaSearchResult>("cosmetica_search", {
-      query: state.cosmeticsSearch.trim(),
-      category: state.cosmeticCategory,
-      page,
-      pageSize: 24,
-    });
-    state.cosmeticaSearchPage = res.page;
-    state.cosmeticaEstimatedPages = res.estimated_pages;
-    if (page <= 1) {
-      state.cosmeticaSearchResults = res.items;
-    } else {
-      state.cosmeticaSearchResults = [...state.cosmeticaSearchResults, ...res.items];
-    }
-    const mergedMap = new Map<string, CosmeticaCatalogItem>();
-    for (const i of state.cosmeticaCatalog) mergedMap.set(i.id, i);
-    for (const i of res.items) mergedMap.set(i.id, i);
-    state.cosmeticaCatalog = Array.from(mergedMap.values());
-    skinStage.setCosmeticaCatalog(state.cosmeticaCatalog);
-    renderCosmeticsView();
+    };
+    state.msPollTimer = window.setTimeout(poll, interval);
   } catch (err) {
-    pushNotification("Cosmetica API", String(err), 100, "error");
+    fail(String(err));
   }
 }
 
-// ==================== SOCIAL / FRIENDS DRAWER ====================
-function renderSocialDrawer(): void {
-  el<HTMLElement>("my-friend-code").textContent = state.social.my_friend_code || "#MAG-0000";
-  const onlineCount = state.social.entries.filter((e) => e.kind === "friend" && e.online).length;
-  el<HTMLElement>("online-friends-count").textContent = String(onlineCount);
-
-  const visibleEntries = state.social.entries.filter((e) => e.kind === state.friendsTab);
-  const listEl = el<HTMLElement>("friends-list");
-
-  listEl.innerHTML =
-    visibleEntries.length === 0
-      ? `<div class="muted-sub">${escapeHtml(tr("No entries in this tab.", "Brak wpisów w tej zakładce."))}</div>`
-      : visibleEntries
-          .map(
-            (e) => `
-      <div class="friend-row ${state.selectedChatTargetId === e.id ? "is-active" : ""}" data-fid="${escapeHtml(e.id)}">
-        <div>
-          <strong>${escapeHtml(e.name)}</strong>
-          <div class="muted-sub">${escapeHtml(e.status || (e.online ? "Online" : "Offline"))}</div>
-        </div>
-        <button class="mini-btn btn-del-social" data-fid="${escapeHtml(e.id)}" title="${escapeHtml(tr("Remove", "Usuń"))}">✕</button>
-      </div>
-    `
-          )
-          .join("");
-
-  listEl.querySelectorAll(".friend-row").forEach((row) => {
-    row.addEventListener("click", (ev) => {
-      if ((ev.target as HTMLElement).classList.contains("btn-del-social")) return;
-      state.selectedChatTargetId = (row as HTMLElement).dataset.fid || null;
-      renderSocialDrawer();
-    });
-  });
-
-  listEl.querySelectorAll(".btn-del-social").forEach((btn) => {
-    btn.addEventListener("click", async (ev) => {
-      ev.stopPropagation();
-      const entryId = (btn as HTMLElement).dataset.fid!;
-      await invoke<SocialEntry[]>("remove_social_entry", { entryId });
-      if (state.selectedChatTargetId === entryId) state.selectedChatTargetId = null;
-      state.social = await invoke<SocialData>("get_social_data");
-      renderSocialDrawer();
-    });
-  });
-
-  const target = state.social.entries.find((e) => e.id === state.selectedChatTargetId);
-  el<HTMLElement>("chat-target-label").textContent = target ? `${tr("Chat", "Czat")}: ${target.name}` : tr("Select a conversation", "Wybierz rozmowę");
-  el<HTMLElement>("btn-send-invite").classList.toggle("is-hidden", !target);
-
-  const msgsEl = el<HTMLElement>("social-chat-messages");
-  const msgs = state.social.messages.filter((m) => m.target_id === state.selectedChatTargetId);
-  msgsEl.innerHTML =
-    msgs.length === 0
-      ? `<div class="muted-sub">${escapeHtml(target ? tr("No messages yet. Say hello!", "Brak wiadomości. Przywitaj się!") : tr("Click a friend or group above.", "Kliknij znajomego lub grupę powyżej."))}</div>`
-      : msgs
-          .map(
-            (m) => `
-      <div class="chat-msg">
-        <strong>${escapeHtml(m.sender)}:</strong> ${escapeHtml(m.text)}
-      </div>
-    `
-          )
-          .join("");
-  msgsEl.scrollTop = msgsEl.scrollHeight;
+async function addOfflineAccount(): Promise<void> {
+  const input = el<HTMLInputElement>("offline-username-input");
+  const username = input.value.trim();
+  if (!/^[A-Za-z0-9_]{3,16}$/.test(username)) {
+    toast(
+      tr("Invalid username", "Nieprawidłowa nazwa"),
+      tr("3–16 characters: letters, digits, _", "3–16 znaków: litery, cyfry, _"),
+      "error"
+    );
+    return;
+  }
+  try {
+    state.accounts = await invoke<MinecraftAccount[]>("add_offline_account", { username });
+    input.value = "";
+    await syncModelToAccount();
+    renderAccounts();
+  } catch (err) {
+    toast(tr("Could not add account", "Nie udało się dodać konta"), String(err), "error");
+  }
 }
 
-// ==================== SETTINGS VIEW ====================
-function populateSettingsInputs(): void {
-  el<HTMLInputElement>("set-close-on-launch").checked = state.config.close_on_launch;
-  el<HTMLInputElement>("set-ms-client-id").value = state.config.ms_client_id || "";
-  el<HTMLInputElement>("set-min-ram").value = String(state.config.min_ram_mb);
-  el<HTMLElement>("val-min-ram").textContent = `${state.config.min_ram_mb} MB`;
-  el<HTMLInputElement>("set-max-ram").value = String(state.config.max_ram_mb);
-  el<HTMLElement>("val-max-ram").textContent = `${state.config.max_ram_mb} MB`;
-  el<HTMLInputElement>("set-java-path").value = state.config.java_path;
-  el<HTMLTextAreaElement>("set-jvm-args").value = state.config.jvm_args;
-
-  const javaOpts: DropdownOption[] = state.javaInstalls.map((j) => ({
-    value: j.path,
-    label: `Java ${j.major_version ?? "?"} (${j.vendor})`,
-    sub: j.is_recommended ? tr("Recommended", "Zalecana") : j.version,
-  }));
-  renderCustomDropdown(
-    "java-install-dropdown",
-    javaOpts,
-    state.config.java_path,
-    (path) => {
-      state.config.java_path = path;
-      el<HTMLInputElement>("set-java-path").value = path;
-      populateSettingsInputs();
-    },
-    { placeholder: tr("Select detected Java", "Wybierz wykrytą Javę") }
-  );
-}
-
-function applyLauncherLanguage(lang?: string | null): void {
-  const normalized = setUiLanguage(lang);
-  state.config.ui_language = normalized;
-  applyStaticDomTranslations();
-  setLaunchStatus(lastLaunchStatus);
-  requestAnimationFrame(() => updateNavIndicator(false));
-  renderProfilesEverywhere();
-  renderAccountsEverywhere();
-  renderCosmeticsView();
-  renderModsResults();
-  renderSocialDrawer();
-  renderNotifications();
-  populateSettingsInputs();
-}
-
-// ==================== LAUNCH STATUS (dock center pill) ====================
-type LaunchUiState = "ready" | "busy" | "running" | "error" | "idle";
+// ==================== LAUNCH ====================
+type LaunchUiState = "ready" | "busy" | "running" | "error";
 type LaunchStatusKey =
   | { kind: "ready" }
   | { kind: "launching" }
@@ -1153,619 +655,1416 @@ function downloadStageLabel(stage: string): string | null {
       return tr("Syncing optimization pack", "Synchronizacja paczki optymalizacji");
     case "modrinth":
       return tr("Installing mods", "Instalowanie modów");
+    case "modpack":
+      return tr("Installing modpack", "Instalowanie modpacka");
+    case "instance":
+      return tr("Preparing instance", "Przygotowywanie instancji");
     default:
       return null;
   }
 }
 
-/** Renders a clean, user-facing status instead of raw backend strings (e.g. "Game exited (code Some(0))"). */
 function setLaunchStatus(status: LaunchStatusKey, rawMessage?: string): void {
   lastLaunchStatus = status;
-  const pill = el<HTMLElement>("launch-status-pill");
-  const text = el<HTMLElement>("launch-status-text");
-  const pct = el<HTMLElement>("launch-percent-text");
-  const bar = el<HTMLElement>("launch-progress-bar");
-  if (!pill || !text || !pct || !bar) return;
+  const btn = el<HTMLButtonElement>("btn-play");
+  const text = el("launch-status-text");
+  const bar = el("launch-progress-bar");
 
   let label: string;
   let ui: LaunchUiState;
   let percent: number | null = null;
   switch (status.kind) {
     case "ready":
-      label = tr("Ready to launch", "Gotowy do uruchomienia");
+      label = tr("Ready", "Gotowy");
       ui = "ready";
       percent = 0;
       break;
     case "launching":
-      label = tr("Launching client...", "Uruchamianie klienta...");
+      label = tr("Launching...", "Uruchamianie...");
       ui = "busy";
       break;
-    case "stage":
-      label = downloadStageLabel(status.stage) ?? (rawMessage || tr("Preparing...", "Przygotowywanie..."));
+    case "stage": {
+      const base = downloadStageLabel(status.stage) ?? (rawMessage || tr("Preparing...", "Przygotowywanie..."));
+      const pct = status.percent > 0 && status.percent < 100 ? ` · ${Math.round(status.percent)}%` : "";
+      label = base + pct;
       ui = "busy";
       percent = status.percent;
       break;
+    }
     case "running":
-      label = tr("Client running", "Klient działa");
+      label = tr("Running", "Gra działa");
       ui = "running";
       percent = 100;
       break;
     case "exited":
-      if (status.code === 0) {
-        label = tr("Last session ended cleanly", "Ostatnia sesja zakończona poprawnie");
-        ui = "ready";
-      } else if (status.code === null) {
-        label = tr("Client closed", "Klient zamknięty");
+      if (status.code === 0 || status.code === null) {
+        label = tr("Ready", "Gotowy");
         ui = "ready";
       } else {
-        label = tr(`Client crashed (exit code ${status.code})`, `Klient uległ awarii (kod ${status.code})`);
+        label = tr(`Crashed (code ${status.code})`, `Awaria (kod ${status.code})`);
         ui = "error";
       }
       percent = 0;
       break;
     case "error":
-      label = tr("Launch failed — see notifications", "Błąd uruchamiania — szczegóły w powiadomieniach");
+      label = tr("Launch failed", "Błąd uruchamiania");
       ui = "error";
       percent = 0;
       break;
   }
 
-  pill.dataset.state = ui;
+  btn.dataset.state = ui;
+  btn.disabled = ui === "busy" || ui === "running";
   text.textContent = label;
-  // Raw backend text only as a tooltip for errors (never "Game exited (code Some(0))")
   text.title = ui === "error" ? (status.kind === "error" ? status.detail : rawMessage || "") : "";
   if (percent !== null) {
-    bar.style.width = `${Math.max(0, Math.min(100, percent))}%`;
+    bar.style.transform = `scaleX(${Math.max(0, Math.min(100, percent)) / 100})`;
   }
-  pct.textContent = ui === "busy" && percent !== null && percent > 0 && percent < 100 ? `${Math.round(percent)}%` : "";
 }
 
-// ==================== LAUNCH GAME ====================
-async function launchProfile(profileId?: string): Promise<void> {
+async function launchGame(): Promise<void> {
   if (state.isLaunching) return;
+  if (state.accounts.length === 0) {
+    toggleAccountPopover(true);
+    toast(tr("No account", "Brak konta"), tr("Add an account before playing.", "Dodaj konto przed grą."), "error");
+    return;
+  }
   state.isLaunching = true;
-  el<HTMLButtonElement>("btn-play").disabled = true;
   setLaunchStatus({ kind: "launching" });
   try {
-    await invoke<string>("launch_game", { profileId: profileId || state.config.active_profile_id });
+    await invoke<string>("launch_game", { profileId: state.config.active_profile_id });
     state.profiles = await invoke<Profile[]>("get_profiles");
-    renderProfilesEverywhere();
   } catch (err) {
-    setLaunchStatus({ kind: "error", detail: String(err) });
-    pushNotification(tr("Launch error", "Błąd uruchamiania"), String(err), 100, "error");
     state.isLaunching = false;
-    el<HTMLButtonElement>("btn-play").disabled = false;
+    setLaunchStatus({ kind: "error", detail: String(err) });
+    toast(tr("Launch error", "Błąd uruchamiania"), String(err), "error");
   }
 }
 
-// ==================== MODALS ====================
-function openPromptModal(title: string, label: string, defaultVal: string, onConfirm: (v: string) => Promise<void>): void {
-  el<HTMLElement>("modal-prompt-title").textContent = title;
-  el<HTMLElement>("modal-prompt-label").textContent = label;
-  const inp = el<HTMLInputElement>("modal-prompt-input");
-  inp.value = defaultVal;
-  state.promptConfirmHandler = onConfirm;
-  el<HTMLElement>("modal-prompt").classList.remove("is-hidden");
-  inp.focus();
+// ==================== HUB: INSTANCES / MODS / MODPACKS ====================
+type HubTab = "instances" | "installed" | "browse" | "modpacks";
+type BrowseKind = "mod" | "modpack";
+
+interface BrowseCategory {
+  id: string;
+  en: string;
+  pl: string;
+  cats: string[];
+  hint?: string;
 }
 
-function openNewInstanceModal(): void {
-  el<HTMLInputElement>("new-inst-name").value = "";
-  const mcOpts = MC_VERSIONS.map((v) => ({ value: v, label: `Minecraft ${v}` }));
-  renderCustomDropdown("new-inst-mc-dropdown", mcOpts, state.newInstMc, (v) => {
-    state.newInstMc = v;
-    openNewInstanceModal();
-  });
-  renderCustomDropdown("new-inst-loader-dropdown", LOADERS, state.newInstLoader, (v) => {
-    state.newInstLoader = v;
-    openNewInstanceModal();
-  });
-  el<HTMLElement>("modal-new-instance").classList.remove("is-hidden");
+const MOD_CATEGORIES: BrowseCategory[] = [
+  { id: "all", en: "All", pl: "Wszystkie", cats: [] },
+  { id: "optimization", en: "Optimization", pl: "Optymalizacja", cats: ["optimization"] },
+  { id: "pvp", en: "PvP & Utility", pl: "PvP i narzędzia", cats: ["utility", "equipment"] },
+  { id: "visual", en: "Visuals & HUD", pl: "Grafika i HUD", cats: ["decoration"] },
+  { id: "audio", en: "Audio", pl: "Dźwięk", cats: [], hint: "sound" },
+  { id: "world", en: "World & Gameplay", pl: "Świat i rozgrywka", cats: ["worldgen", "game-mechanics", "adventure", "mobs"] },
+  { id: "library", en: "Libraries", pl: "Biblioteki", cats: ["library"] },
+];
+
+const PACK_CATEGORIES: BrowseCategory[] = [
+  { id: "all", en: "All Packs", pl: "Wszystkie paczki", cats: [] },
+  { id: "fps", en: "FPS & Performance", pl: "FPS i wydajność", cats: ["optimization"] },
+  { id: "pvp", en: "PvP & Competitive", pl: "PvP i rywalizacja", cats: ["combat"] },
+  { id: "vanillaplus", en: "Vanilla+", pl: "Vanilla+", cats: [], hint: "vanilla" },
+  { id: "visual", en: "Shaders & Visuals", pl: "Shadery i grafika", cats: [], hint: "shaders" },
+  { id: "adventure", en: "Adventure & RPG", pl: "Przygoda i RPG", cats: ["adventure", "quests", "magic"] },
+  { id: "light", en: "Lightweight", pl: "Lekkie", cats: ["lightweight"] },
+];
+
+const SORTS: Array<{ id: string; en: string; pl: string }> = [
+  { id: "downloads", en: "Downloads", pl: "Pobrania" },
+  { id: "relevance", en: "Relevance", pl: "Trafność" },
+  { id: "newest", en: "Newest", pl: "Najnowsze" },
+  { id: "updated", en: "Updated", pl: "Aktualizowane" },
+];
+
+const PAGE_SIZE = 20;
+
+const PRESET_ICONS: Record<string, string> = {
+  cube: '<path d="M12 3 4 7.5v9L12 21l8-4.5v-9L12 3Z"/><path d="M4 7.5 12 12l8-4.5M12 12v9"/>',
+  bolt: '<path d="M13 2.5 5 13.5h6l-1 8 8-11h-6l1-8Z"/>',
+  sword: '<path d="M14.5 3.5H20.5V9.5L10 20l-6-6L14.5 3.5Z"/><path d="m7 13 4 4M3.5 20.5l3-3"/>',
+  shield: '<path d="M12 3 5 6v5.5c0 4.2 3 7.8 7 9.5 4-1.7 7-5.3 7-9.5V6l-7-3Z"/>',
+  leaf: '<path d="M5 19c0-8 5-13 15-14-1 10-6 15-14 15"/><path d="M5 19 13 11"/>',
+  flame: '<path d="M12 21c-4 0-6.5-2.7-6.5-6.2C5.5 10 10 8 10 3c3 1.8 8.5 6 8.5 11.8 0 3.5-2.5 6.2-6.5 6.2Z"/><path d="M12 21c-1.7 0-2.8-1.2-2.8-2.7 0-2 2.8-3.3 2.8-5.3 1.4 1 2.8 2.8 2.8 5.3 0 1.5-1.1 2.7-2.8 2.7Z"/>',
+  star: '<path d="m12 3 2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1-4.4-4.3 6.1-.9L12 3Z"/>',
+  gem: '<path d="M7 4h10l4 5-9 11L3 9l4-5Z"/><path d="M3 9h18M12 20 8.5 9 12 4l3.5 5L12 20"/>',
+  hole: '<circle cx="12" cy="12" r="3.2"/><ellipse cx="12" cy="12" rx="9.5" ry="3.6"/><path d="M12 5.2c2.4 0 4.6 1.2 5.8 3"/>',
+};
+
+const hub = {
+  tab: "instances" as HubTab,
+  instances: [] as InstanceInfo[],
+  targetId: "",
+  installedFilter: "",
+  niIcon: "preset:cube",
+  niVersion: "26.1.2",
+  installedProjects: new Set<string>(),
+  installingProjects: new Set<string>(),
+  packInstalling: "" as string,
+  cache: new Map<string, ModrinthSearchResult>(),
+  browse: {
+    mod: { query: "", category: "all", sort: "downloads", page: 1, total: 0, hits: [] as ModrinthSearchHit[], loading: false, seq: 0, loaded: false },
+    modpack: { query: "", category: "all", sort: "downloads", page: 1, total: 0, hits: [] as ModrinthSearchHit[], loading: false, seq: 0, loaded: false },
+  },
+};
+let browseTimers: Record<BrowseKind, number> = { mod: 0, modpack: 0 };
+
+function iconHtml(icon: string | null | undefined, name: string, cls = "inst-icon"): string {
+  if (icon && icon.startsWith("preset:")) {
+    const svg = PRESET_ICONS[icon.slice(7)] || PRESET_ICONS.cube;
+    return `<span class="${cls}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round">${svg}</svg></span>`;
+  }
+  if (icon && (icon.startsWith("data:image/") || icon.startsWith("https://"))) {
+    return `<span class="${cls}"><img src="${escapeHtml(icon)}" alt="" loading="lazy" decoding="async" /></span>`;
+  }
+  return `<span class="${cls}">${escapeHtml((name.trim()[0] || "?").toUpperCase())}</span>`;
 }
 
-function openInstanceSettingsModal(prof: Profile): void {
-  el<HTMLInputElement>("edit-inst-name").value = prof.name;
-  state.editInstMc = prof.mc_version;
-  state.editInstLoader = prof.loader;
-  state.editInstRenderer = prof.renderer_backend === "vulkan" ? "vulkan" : "opengl";
-  const renderModalDropdowns = (): void => {
-    const mcOpts = MC_VERSIONS.map((v) => ({ value: v, label: `Minecraft ${v}` }));
-    renderCustomDropdown("edit-inst-mc-dropdown", mcOpts, state.editInstMc, (v) => {
-      state.editInstMc = v;
-      renderModalDropdowns();
+function hubTarget(): Profile | undefined {
+  return state.profiles.find((p) => p.id === hub.targetId) || getActiveProfile();
+}
+
+/** Two-click confirmation for destructive buttons (no blocking native dialogs). */
+function confirmClick(btn: HTMLElement): boolean {
+  if (btn.dataset.confirm === "1") return true;
+  btn.dataset.confirm = "1";
+  btn.classList.add("is-confirming");
+  toast(tr("Click again to confirm", "Kliknij ponownie, aby potwierdzić"), "", "done", "confirm-hint");
+  window.setTimeout(() => {
+    delete btn.dataset.confirm;
+    btn.classList.remove("is-confirming");
+  }, 2600);
+  return false;
+}
+
+function renderActiveVersionLabel(): void {
+  const prof = getActiveProfile();
+  el("active-version-label").textContent = prof ? prof.mc_version : "—";
+  el("active-instance-label").textContent =
+    prof && !prof.is_default ? prof.name : tr("Version", "Wersja");
+  el("hub-active-name").textContent = prof ? `${prof.name} · ${prof.mc_version}` : "—";
+}
+
+async function refreshInstances(): Promise<void> {
+  try {
+    hub.instances = await invoke<InstanceInfo[]>("list_instances");
+    state.profiles = hub.instances;
+  } catch (err) {
+    toast(tr("Could not load instances", "Nie udało się wczytać instancji"), String(err), "error");
+  }
+  if (!state.profiles.some((p) => p.id === hub.targetId)) hub.targetId = state.config.active_profile_id;
+  renderActiveVersionLabel();
+  renderInstances();
+}
+
+function openHub(): void {
+  hub.targetId = state.config.active_profile_id;
+  renderActiveVersionLabel();
+  void refreshInstances().then(() => renderHubTab());
+}
+
+function switchHubTab(tab: HubTab): void {
+  hub.tab = tab;
+  setSegActive(el("hub-tabs"), "hubtab", tab);
+  el("overlay-versions")
+    .querySelectorAll<HTMLElement>("[data-hubpane]")
+    .forEach((p) => p.classList.toggle("is-active", p.dataset.hubpane === tab));
+  renderHubTab();
+}
+
+function renderHubTab(): void {
+  switch (hub.tab) {
+    case "instances":
+      renderInstances();
+      break;
+    case "installed":
+      renderInstalledPicker();
+      void refreshInstalledMods();
+      break;
+    case "browse":
+      renderBrowseChrome("mod");
+      if (!hub.browse.mod.loaded) void runBrowse("mod");
+      else renderBrowseResults("mod");
+      break;
+    case "modpacks":
+      renderBrowseChrome("modpack");
+      if (!hub.browse.modpack.loaded) void runBrowse("modpack");
+      else renderBrowseResults("modpack");
+      break;
+  }
+}
+
+// ---------- Tab A: instances ----------
+function renderInstances(): void {
+  const active = getActiveProfile();
+  const showRenderer = Boolean(active && active.mc_version === "26.1.2" && (active.is_default || active.custom_client_jar));
+  el("renderer-field").classList.toggle("is-hidden", !showRenderer);
+  if (showRenderer) setSegActive(el("renderer-seg"), "renderer", active?.renderer_backend === "vulkan" ? "vulkan" : "opengl");
+
+  const ico = (d: string) =>
+    `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
+  const list = hub.instances.length ? hub.instances : (state.profiles as InstanceInfo[]);
+  el("instance-grid").innerHTML = list
+    .map((p) => {
+      const isActive = active?.id === p.id;
+      const mods = typeof p.mod_count === "number" ? p.mod_count : null;
+      const magnetic = p.has_magnetic ?? (p.is_default || Boolean(p.custom_client_jar));
+      return `
+      <div class="inst-card ${isActive ? "is-active" : ""}" data-pid="${escapeHtml(p.id)}">
+        <div class="inst-top">
+          ${iconHtml(p.icon ?? (p.is_default ? "preset:hole" : null), p.name)}
+          <div class="inst-meta">
+            <strong title="${escapeHtml(p.name)}">${escapeHtml(p.name)}</strong>
+            <div class="badges">
+              <span class="badge">${escapeHtml(p.mc_version)}</span>
+              <span class="badge">${escapeHtml(p.loader === "fabric" ? "Fabric" : p.loader)}</span>
+              ${magnetic ? `<span class="badge badge-accent">Magnetic</span>` : ""}
+              ${mods !== null ? `<span class="badge">${escapeHtml(tr(`${mods} mods`, `${mods} modów`))}</span>` : ""}
+            </div>
+          </div>
+        </div>
+        <div class="inst-actions">
+          ${
+            isActive
+              ? `<button class="btn btn-ghost btn-xs btn-select" disabled>${escapeHtml(tr("Active", "Aktywna"))}</button>`
+              : `<button class="btn btn-primary btn-xs btn-select" data-act="select">${escapeHtml(tr("Select", "Wybierz"))}</button>`
+          }
+          <button class="icon-btn icon-btn-sm" data-act="mods" data-tip-i18n="hub.tipMods">${ico('<path d="M2.5 4h11M2.5 8h11M2.5 12h7"/>')}</button>
+          <button class="icon-btn icon-btn-sm" data-act="duplicate" data-tip-i18n="hub.tipDuplicate">${ico('<rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M10.5 3.5v-.5A1.5 1.5 0 0 0 9 1.5H3A1.5 1.5 0 0 0 1.5 3v6A1.5 1.5 0 0 0 3 10.5h.5"/>')}</button>
+          <button class="icon-btn icon-btn-sm" data-act="export" data-tip-i18n="hub.tipExport">${ico('<path d="M8 2v8M4.5 5.5 8 2l3.5 3.5M2.5 10.5v2A1.5 1.5 0 0 0 4 14h8a1.5 1.5 0 0 0 1.5-1.5v-2"/>')}</button>
+          ${
+            p.is_default
+              ? ""
+              : `<button class="icon-btn icon-btn-sm is-danger" data-act="delete" data-tip-i18n="hub.tipDelete">${ico('<path d="M2.5 4.5h11M6 4.5V3a1 1 0 0 1 1-1h2a1 1 0 0 1 1 1v1.5M4 4.5l.7 8.6a1 1 0 0 0 1 .9h4.6a1 1 0 0 0 1-.9l.7-8.6"/>')}</button>`
+          }
+        </div>
+      </div>`;
+    })
+    .join("");
+}
+
+async function selectProfile(profileId: string): Promise<void> {
+  if (!profileId || profileId === state.config.active_profile_id) return;
+  try {
+    state.config = await invoke<LauncherConfig>("set_active_profile", { profileId });
+    hub.targetId = profileId;
+    renderActiveVersionLabel();
+    renderInstances();
+    markBridgeSynced();
+  } catch (err) {
+    toast(tr("Could not switch instance", "Nie udało się zmienić instancji"), String(err), "error");
+  }
+}
+
+async function setRenderer(backend: "opengl" | "vulkan"): Promise<void> {
+  const prof = getActiveProfile();
+  if (!prof || (prof.renderer_backend ?? "opengl") === backend) return;
+  try {
+    const updated = await invoke<Profile>("update_profile_settings", {
+      profileId: prof.id,
+      name: null,
+      mcVersion: null,
+      loader: null,
+      rendererBackend: backend,
     });
-    renderCustomDropdown("edit-inst-loader-dropdown", LOADERS, state.editInstLoader, (v) => {
-      state.editInstLoader = v;
-      renderModalDropdowns();
-    });
-    const rendererWrap = el<HTMLElement>("edit-inst-renderer-wrap");
-    const showRenderer = state.editInstMc === "26.1.2" && state.editInstLoader === "fabric";
-    rendererWrap.classList.toggle("is-hidden", !showRenderer);
-    if (showRenderer) {
-      renderCustomDropdown(
-        "edit-inst-renderer-dropdown",
-        [
-          { value: "opengl", label: "OpenGL (Sodium)" },
-          { value: "vulkan", label: "Vulkan (VulkanMod)" },
-        ],
-        state.editInstRenderer,
-        (v) => {
-          state.editInstRenderer = v === "vulkan" ? "vulkan" : "opengl";
-          renderModalDropdowns();
-        }
-      );
+    state.profiles = state.profiles.map((p) => (p.id === updated.id ? { ...p, ...updated } : p));
+    hub.instances = hub.instances.map((p) => (p.id === updated.id ? { ...p, ...updated } : p));
+    renderInstances();
+    toast(
+      tr("Renderer changed", "Zmieniono renderer"),
+      tr("Sync the optimization stack to swap the mods.", "Zsynchronizuj pakiet optymalizacji, aby podmienić mody.")
+    );
+  } catch (err) {
+    toast(tr("Renderer error", "Błąd renderera"), String(err), "error");
+  }
+}
+
+async function handleInstanceAction(act: string, profileId: string, btn: HTMLElement): Promise<void> {
+  const prof = state.profiles.find((p) => p.id === profileId);
+  if (!prof) return;
+  try {
+    if (act === "select") {
+      await selectProfile(profileId);
+    } else if (act === "mods") {
+      hub.targetId = profileId;
+      switchHubTab("installed");
+    } else if (act === "duplicate") {
+      btn.setAttribute("disabled", "");
+      const created = await invoke<Profile>("duplicate_instance", { profileId, newName: null });
+      state.config = await invoke<LauncherConfig>("get_config");
+      toast(tr("Instance duplicated", "Zduplikowano instancję"), created.name);
+      await refreshInstances();
+    } else if (act === "export") {
+      btn.setAttribute("disabled", "");
+      const path = await invoke<string>("export_instance_snapshot", { profileId });
+      toast(tr("Snapshot exported", "Wyeksportowano snapshot"), path);
+      void invoke("open_exports_folder").catch(() => {});
+      btn.removeAttribute("disabled");
+    } else if (act === "delete") {
+      if (!confirmClick(btn)) return;
+      await invoke<Profile[]>("delete_instance", { profileId });
+      state.config = await invoke<LauncherConfig>("get_config");
+      toast(tr("Instance deleted", "Usunięto instancję"), prof.name);
+      await refreshInstances();
     }
-  };
-  renderModalDropdowns();
-  el<HTMLElement>("modal-instance-settings").classList.remove("is-hidden");
+  } catch (err) {
+    btn.removeAttribute("disabled");
+    toast(tr("Instance error", "Błąd instancji"), String(err), "error");
+  }
 }
 
-// ==================== BOOTSTRAP ====================
-async function bootstrap(): Promise<void> {
-  skinStage = new SkinStageController(el<HTMLElement>("skin-stage"), el<HTMLCanvasElement>("skin-canvas"));
+// ---------- New instance ----------
+function showNewInstance(show: boolean): void {
+  el("instances-view").classList.toggle("is-hidden", show);
+  el("new-instance-view").classList.toggle("is-hidden", !show);
+  if (!show) return;
+  hub.niIcon = "preset:cube";
+  hub.niVersion = "26.1.2";
+  el<HTMLInputElement>("ni-name").value = "";
+  el<HTMLInputElement>("ni-inject").checked = true;
+  el<HTMLInputElement>("ni-opt").checked = true;
+  setSegActive(el("ni-version-seg"), "niversion", hub.niVersion);
+  renderIconPicker();
+  el("ni-name").focus();
+}
 
-  // Close dropdowns on outside click
-  document.addEventListener("click", () => {
-    document.querySelectorAll(".cd-menu").forEach((m) => m.classList.add("is-hidden"));
+function renderIconPicker(): void {
+  el("ni-icon-presets").innerHTML = Object.keys(PRESET_ICONS)
+    .map(
+      (id) =>
+        `<button class="icon-preset ${hub.niIcon === `preset:${id}` ? "is-active" : ""}" data-icon="preset:${id}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round">${PRESET_ICONS[id]}</svg></button>`
+    )
+    .join("");
+  el("ni-icon-preview").outerHTML = iconHtml(hub.niIcon, el<HTMLInputElement>("ni-name").value || "?", "inst-icon inst-icon-lg").replace(
+    "<span ",
+    '<span id="ni-icon-preview" '
+  );
+}
+
+/** Downscales a picked image to a 128×128 cover-cropped PNG so profiles.json stays small. */
+async function imageFileToIcon(file: File): Promise<string> {
+  const img = await loadImage(await readFileAsDataUrl(file));
+  const size = 128;
+  const canvas = document.createElement("canvas");
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext("2d")!;
+  const s = Math.min(img.width, img.height);
+  ctx.imageSmoothingQuality = "high";
+  ctx.drawImage(img, (img.width - s) / 2, (img.height - s) / 2, s, s, 0, 0, size, size);
+  return canvas.toDataURL("image/png");
+}
+
+async function createInstance(): Promise<void> {
+  const name = el<HTMLInputElement>("ni-name").value.trim();
+  if (!name) {
+    el("ni-name").focus();
+    toast(tr("Name required", "Podaj nazwę"), "", "error");
+    return;
+  }
+  const btn = el<HTMLButtonElement>("btn-ni-create");
+  btn.disabled = true;
+  toast(tr("Creating instance", "Tworzenie instancji"), name, "active", "ni-create", 5);
+  try {
+    const res = await invoke<CreateInstanceResult>("create_instance", {
+      name,
+      mcVersion: hub.niVersion,
+      icon: hub.niIcon,
+      injectClient: el<HTMLInputElement>("ni-inject").checked,
+      installOptimization: el<HTMLInputElement>("ni-opt").checked,
+    });
+    state.config = await invoke<LauncherConfig>("get_config");
+    hub.targetId = res.profile.id;
+    toast(
+      tr("Instance ready", "Instancja gotowa"),
+      res.warnings.length ? res.warnings.slice(0, 2).join(" · ") : res.profile.name,
+      res.warnings.length ? "error" : "done",
+      "ni-create"
+    );
+    showNewInstance(false);
+    await refreshInstances();
+    markBridgeSynced();
+  } catch (err) {
+    toast(tr("Could not create instance", "Nie udało się utworzyć instancji"), String(err), "error", "ni-create");
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+// ---------- Tab B: installed mods ----------
+function renderInstalledPicker(): void {
+  const target = hubTarget();
+  renderCustomDropdown(
+    el("installed-instance-dropdown"),
+    state.profiles.map((p) => ({ value: p.id, label: p.name, sub: p.mc_version })),
+    target?.id || "",
+    (val) => {
+      hub.targetId = val;
+      renderInstalledPicker();
+      void refreshInstalledMods();
+    },
+    tr("Instance", "Instancja")
+  );
+}
+
+async function refreshInstalledMods(): Promise<void> {
+  const target = hubTarget();
+  try {
+    state.installedMods = await invoke<InstalledMod[]>("get_installed_mods", { profileId: target?.id ?? null });
+  } catch {
+    state.installedMods = [];
+  }
+  renderInstalledMods();
+}
+
+function renderOptChips(): void {
+  const prof = hubTarget();
+  const vulkan = prof?.mc_version === "26.1.2" && prof?.renderer_backend === "vulkan";
+  const stack = OPT_STACK.filter((o) => (vulkan ? !o.openglOnly : !o.vulkanOnly));
+  const enabled = state.installedMods.filter((m) => m.enabled).map((m) => m.file_name.toLowerCase().replace(/[_ ]/g, "-"));
+  let ok = 0;
+  el("opt-chips").innerHTML = stack
+    .map((o) => {
+      const on = enabled.some((k) => o.test.test(k));
+      if (on) ok++;
+      return `<span class="chip ${on ? "is-on" : ""}"><span class="dot"></span>${escapeHtml(o.label)}</span>`;
+    })
+    .join("");
+  el("opt-status-text").textContent =
+    ok === stack.length
+      ? tr(`All ${stack.length} optimizations active.`, `Wszystkie optymalizacje aktywne (${stack.length}).`)
+      : tr(`${ok} of ${stack.length} active.`, `${ok} z ${stack.length} aktywnych.`);
+}
+
+function renderInstalledMods(): void {
+  renderOptChips();
+  el("installed-count").textContent = String(state.installedMods.length);
+  const list = el("installed-mods");
+  const filter = hub.installedFilter.trim().toLowerCase();
+  const mods = filter
+    ? state.installedMods.filter((m) => m.display_name.toLowerCase().includes(filter) || m.file_name.toLowerCase().includes(filter))
+    : state.installedMods;
+  if (mods.length === 0) {
+    list.innerHTML = `<div class="empty">${escapeHtml(
+      filter ? tr("No mods match the filter.", "Żaden mod nie pasuje do filtra.") : tr("No mods installed in this instance.", "Brak modów w tej instancji.")
+    )}</div>`;
+    return;
+  }
+  list.innerHTML = mods
+    .map(
+      (m) => `
+    <div class="list-row">
+      <div class="list-row-main">
+        <strong>${escapeHtml(m.display_name)} ${m.is_magnetic_core ? `<span class="badge badge-core">${escapeHtml(tr("Core Client", "Rdzeń klienta"))}</span>` : ""}</strong>
+        <span class="mono">${escapeHtml(m.file_name)} · ${(m.size_bytes / 1048576).toFixed(1)} MB</span>
+      </div>
+      ${
+        m.is_magnetic_core
+          ? ""
+          : `<label class="switch"><input type="checkbox" data-toggle-mod="${escapeHtml(m.file_name)}" ${m.enabled ? "checked" : ""} /><span class="switch-track"></span></label>`
+      }
+      <button class="icon-btn icon-btn-sm is-danger" data-delete-mod="${escapeHtml(m.file_name)}" aria-label="Delete">
+        <svg viewBox="0 0 12 12"><path d="m3 3 6 6M9 3 3 9" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+      </button>
+    </div>`
+    )
+    .join("");
+}
+
+async function syncOptimization(): Promise<void> {
+  const btn = el<HTMLButtonElement>("btn-sync-opt");
+  btn.disabled = true;
+  toast(tr("Optimization stack", "Pakiet optymalizacji"), tr("Syncing...", "Synchronizacja..."), "active", "opt-sync", 0);
+  try {
+    const rep = await invoke<SyncOptimizationReport>("sync_default_optimization_mods", { profileId: hubTarget()?.id ?? null });
+    toast(
+      tr("Optimization stack synced", "Pakiet optymalizacji zsynchronizowany"),
+      tr(
+        `Installed ${rep.installed.length}, up to date ${rep.skipped.length}.`,
+        `Zainstalowano ${rep.installed.length}, aktualne ${rep.skipped.length}.`
+      ),
+      "done",
+      "opt-sync"
+    );
+  } catch (err) {
+    toast(tr("Sync failed", "Synchronizacja nieudana"), String(err), "error", "opt-sync");
+  } finally {
+    btn.disabled = false;
+    await refreshInstalledMods();
+  }
+}
+
+// ---------- Tabs C/D: Modrinth browser ----------
+function browseIds(kind: BrowseKind) {
+  return kind === "mod"
+    ? { cats: "mod-cats", sort: "mods-sort", input: "mods-search-input", list: "mods-results-list", pager: "mods-pager" }
+    : { cats: "pack-cats", sort: "packs-sort", input: "packs-search-input", list: "packs-results-list", pager: "packs-pager" };
+}
+
+function renderBrowseChrome(kind: BrowseKind): void {
+  const b = hub.browse[kind];
+  const ids = browseIds(kind);
+  const cats = kind === "mod" ? MOD_CATEGORIES : PACK_CATEGORIES;
+  el(ids.cats).innerHTML = cats
+    .map((c) => `<button class="nav-btn ${b.category === c.id ? "is-active" : ""}" data-cat="${c.id}">${escapeHtml(tr(c.en, c.pl))}</button>`)
+    .join("");
+  el(ids.sort).innerHTML = SORTS.map(
+    (s) => `<button class="seg-btn ${b.sort === s.id ? "is-active" : ""}" data-sort="${s.id}">${escapeHtml(tr(s.en, s.pl))}</button>`
+  ).join("");
+  if (kind === "mod") {
+    const t = hubTarget();
+    el("browse-target-name").textContent = t ? `${t.name} · ${t.mc_version}` : "—";
+  }
+}
+
+function scheduleBrowse(kind: BrowseKind, delay = 300): void {
+  window.clearTimeout(browseTimers[kind]);
+  browseTimers[kind] = window.setTimeout(() => void runBrowse(kind), delay);
+}
+
+async function runBrowse(kind: BrowseKind): Promise<void> {
+  const b = hub.browse[kind];
+  const cat = (kind === "mod" ? MOD_CATEGORIES : PACK_CATEGORIES).find((c) => c.id === b.category) || MOD_CATEGORIES[0];
+  const target = hubTarget();
+  let gameVersions: string[] = [];
+  if (kind === "mod" && !el<HTMLInputElement>("mods-all-versions").checked && target) gameVersions = [target.mc_version];
+  if (kind === "modpack" && el<HTMLInputElement>("packs-magnetic-only").checked) gameVersions = ["26.1.2", "26.3"];
+
+  const params = {
+    query: [b.query.trim(), cat.hint].filter(Boolean).join(" "),
+    mcVersion: null,
+    loader: "fabric",
+    projectType: kind,
+    category: null,
+    sort: b.sort,
+    limit: PAGE_SIZE,
+    offset: (b.page - 1) * PAGE_SIZE,
+    categories: cat.cats,
+    gameVersions,
+  };
+  const key = JSON.stringify(params);
+  const seq = ++b.seq;
+  b.loaded = true;
+
+  const cached = hub.cache.get(key);
+  if (cached) {
+    b.hits = cached.hits;
+    b.total = cached.total_hits;
+    b.loading = false;
+    renderBrowseResults(kind);
+    return;
+  }
+  b.loading = true;
+  renderBrowseResults(kind);
+  try {
+    const res = await invoke<ModrinthSearchResult>("search_modrinth", params);
+    hub.cache.set(key, res);
+    if (seq !== b.seq) return;
+    b.hits = res.hits;
+    b.total = res.total_hits;
+  } catch (err) {
+    if (seq !== b.seq) return;
+    b.hits = [];
+    b.total = 0;
+    toast("Modrinth", String(err), "error", `browse-${kind}`);
+  }
+  b.loading = false;
+  renderBrowseResults(kind);
+}
+
+function renderBrowseResults(kind: BrowseKind): void {
+  const b = hub.browse[kind];
+  const ids = browseIds(kind);
+  const list = el(ids.list);
+  const pager = el(ids.pager);
+  if (b.loading) {
+    list.innerHTML = '<div class="skeleton"></div>'.repeat(6);
+    pager.innerHTML = "";
+    return;
+  }
+  if (b.hits.length === 0) {
+    list.innerHTML = `<div class="empty">${escapeHtml(tr("Nothing found. Try another category or turn on all versions.", "Nic nie znaleziono. Zmień kategorię lub włącz wszystkie wersje."))}</div>`;
+    pager.innerHTML = "";
+    return;
+  }
+  const target = hubTarget();
+  list.innerHTML = b.hits
+    .map((h) => {
+      let action: string;
+      if (kind === "mod") {
+        const done = hub.installedProjects.has(`${target?.id}:${h.project_id}`);
+        const busy = hub.installingProjects.has(h.project_id);
+        action = `<button class="btn ${done ? "btn-ghost is-done" : "btn-primary"} btn-xs" data-install="${escapeHtml(h.project_id)}" ${busy || done ? "disabled" : ""}>${escapeHtml(
+          done ? tr("Installed", "Zainstalowano") : busy ? tr("Installing...", "Instalowanie...") : tr("Install", "Instaluj")
+        )}</button>`;
+      } else {
+        const busy = hub.packInstalling === h.project_id;
+        action = `<button class="btn btn-primary btn-xs" data-install-pack="${escapeHtml(h.project_id)}" ${hub.packInstalling ? "disabled" : ""}>${escapeHtml(
+          busy ? tr("Installing...", "Instalowanie...") : tr("Install Modpack", "Zainstaluj modpack")
+        )}</button>`;
+      }
+      const versions = h.versions.filter((v) => /^\d/.test(v));
+      const latest = versions.length ? versions[versions.length - 1] : "";
+      return `
+      <div class="list-row result-row">
+        ${h.icon_url ? `<img src="${escapeHtml(h.icon_url)}" alt="" loading="lazy" decoding="async" />` : `<img alt="" />`}
+        <div class="list-row-main">
+          <strong>${escapeHtml(h.title)} <span class="muted">${escapeHtml(tr("by", "od"))} ${escapeHtml(h.author)}</span></strong>
+          <span class="desc">${escapeHtml(h.description)}</span>
+          <span class="result-stats">↓ ${formatDownloads(h.downloads)} · ♥ ${formatDownloads(h.follows)}${latest ? ` · MC ${escapeHtml(latest)}` : ""}</span>
+        </div>
+        ${action}
+      </div>`;
+    })
+    .join("");
+  list.scrollTop = 0;
+
+  const pages = Math.max(1, Math.ceil(b.total / PAGE_SIZE));
+  pager.innerHTML = `
+    <button class="btn btn-ghost btn-xs" data-page="${b.page - 1}" ${b.page <= 1 ? "disabled" : ""}>‹ ${escapeHtml(tr("Prev", "Wstecz"))}</button>
+    <span class="muted">${b.page} / ${pages}</span>
+    <button class="btn btn-ghost btn-xs" data-page="${b.page + 1}" ${b.page >= pages ? "disabled" : ""}>${escapeHtml(tr("Next", "Dalej"))} ›</button>`;
+}
+
+function wireBrowser(kind: BrowseKind): void {
+  const b = hub.browse[kind];
+  const ids = browseIds(kind);
+  el(ids.cats).addEventListener("click", (e) => {
+    const btn = (e.target as HTMLElement).closest<HTMLElement>("[data-cat]");
+    if (!btn) return;
+    b.category = btn.dataset.cat || "all";
+    b.page = 1;
+    setSegActive(el(ids.cats), "cat", b.category);
+    void runBrowse(kind);
+  });
+  el(ids.sort).addEventListener("click", (e) => {
+    const btn = (e.target as HTMLElement).closest<HTMLElement>("[data-sort]");
+    if (!btn) return;
+    b.sort = btn.dataset.sort || "downloads";
+    b.page = 1;
+    setSegActive(el(ids.sort), "sort", b.sort);
+    void runBrowse(kind);
+  });
+  el(ids.input).addEventListener("input", (e) => {
+    b.query = (e.target as HTMLInputElement).value;
+    b.page = 1;
+    scheduleBrowse(kind);
+  });
+  el(ids.pager).addEventListener("click", (e) => {
+    const btn = (e.target as HTMLElement).closest<HTMLElement>("[data-page]");
+    if (!btn || btn.hasAttribute("disabled")) return;
+    b.page = Math.max(1, Number(btn.dataset.page) || 1);
+    void runBrowse(kind);
+  });
+}
+
+async function installMod(projectId: string): Promise<void> {
+  const target = hubTarget();
+  if (!projectId || !target) return;
+  const hit = hub.browse.mod.hits.find((h) => h.project_id === projectId);
+  hub.installingProjects.add(projectId);
+  renderBrowseResults("mod");
+  try {
+    await invoke<string>("install_modrinth_project", { profileId: target.id, projectId, projectType: "mod" });
+    hub.installedProjects.add(`${target.id}:${projectId}`);
+    toast(tr("Installed", "Zainstalowano"), `${hit?.title || projectId} → ${target.name}`);
+  } catch (err) {
+    toast(tr("Install failed", "Instalacja nieudana"), String(err), "error");
+  } finally {
+    hub.installingProjects.delete(projectId);
+    renderBrowseResults("mod");
+  }
+}
+
+function setPackProgress(title: string, detail: string, percent: number | null): void {
+  el("pack-progress").classList.remove("is-hidden");
+  el("pack-progress-title").textContent = title;
+  el("pack-progress-detail").textContent = detail;
+  el("pack-progress-pct").textContent = percent === null ? "" : `${Math.round(percent)}%`;
+  el("pack-progress-fill").style.transform = `scaleX(${Math.max(0, Math.min(100, percent ?? 0)) / 100})`;
+}
+
+async function installModpack(projectId: string): Promise<void> {
+  if (!projectId || hub.packInstalling) return;
+  const hit = hub.browse.modpack.hits.find((h) => h.project_id === projectId);
+  hub.packInstalling = projectId;
+  renderBrowseResults("modpack");
+  setPackProgress(hit?.title || projectId, tr("Resolving modpack...", "Rozwiązywanie modpacka..."), 0);
+  try {
+    const profile = await invoke<Profile>("install_modpack", {
+      projectId,
+      injectClient: el<HTMLInputElement>("packs-inject").checked,
+    });
+    state.config = await invoke<LauncherConfig>("get_config");
+    hub.targetId = profile.id;
+    setPackProgress(hit?.title || profile.name, tr("Installed — instance selected.", "Zainstalowano — instancja wybrana."), 100);
+    toast(tr("Modpack installed", "Zainstalowano modpack"), profile.name);
+    await refreshInstances();
+    markBridgeSynced();
+    window.setTimeout(() => el("pack-progress").classList.add("is-hidden"), 2500);
+  } catch (err) {
+    setPackProgress(hit?.title || projectId, String(err), null);
+    toast(tr("Modpack install failed", "Instalacja modpacka nieudana"), String(err), "error");
+  } finally {
+    hub.packInstalling = "";
+    renderBrowseResults("modpack");
+  }
+}
+
+function wireHub(): void {
+  wireTabs(el("overlay-versions"), "hub-tabs", "hubtab", "hubpane", (tab) => {
+    hub.tab = tab as HubTab;
+    renderHubTab();
+  });
+  el("hub-active-badge").addEventListener("click", () => switchHubTab("instances"));
+
+  // Instances
+  el("instance-grid").addEventListener("click", (e) => {
+    const btn = (e.target as HTMLElement).closest<HTMLElement>("[data-act]");
+    const card = btn?.closest<HTMLElement>(".inst-card");
+    if (btn && card) void handleInstanceAction(btn.dataset.act || "", card.dataset.pid || "", btn);
+  });
+  el("renderer-seg").addEventListener("click", (e) => {
+    const btn = (e.target as HTMLElement).closest<HTMLElement>("[data-renderer]");
+    if (btn) void setRenderer(btn.dataset.renderer === "vulkan" ? "vulkan" : "opengl");
+  });
+  el("btn-open-profile-folder").addEventListener("click", () => {
+    void invoke("open_profile_folder", { profileId: state.config.active_profile_id }).catch((err) =>
+      toast(tr("Could not open folder", "Nie udało się otworzyć folderu"), String(err), "error")
+    );
   });
 
-  // Top nav tabs
-  document.querySelectorAll(".top-tab").forEach((tab) => {
-    tab.addEventListener("click", () => switchView((tab as HTMLElement).dataset.view as ViewId));
+  // New instance
+  el("btn-new-instance").addEventListener("click", () => showNewInstance(true));
+  el("btn-new-instance-back").addEventListener("click", () => showNewInstance(false));
+  el("btn-ni-cancel").addEventListener("click", () => showNewInstance(false));
+  el("btn-ni-create").addEventListener("click", () => void createInstance());
+  el("ni-name").addEventListener("input", () => {
+    if (!hub.niIcon.startsWith("preset:")) return;
+    renderIconPicker();
+  });
+  el("ni-name").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") void createInstance();
+  });
+  el("ni-icon-presets").addEventListener("click", (e) => {
+    const btn = (e.target as HTMLElement).closest<HTMLElement>("[data-icon]");
+    if (!btn) return;
+    hub.niIcon = btn.dataset.icon || "preset:cube";
+    renderIconPicker();
+  });
+  el("ni-version-seg").addEventListener("click", (e) => {
+    const btn = (e.target as HTMLElement).closest<HTMLElement>("[data-niversion]");
+    if (!btn) return;
+    hub.niVersion = btn.dataset.niversion || "26.1.2";
+    setSegActive(el("ni-version-seg"), "niversion", hub.niVersion);
+  });
+  const iconInput = el<HTMLInputElement>("ni-icon-file");
+  el("btn-ni-icon-upload").addEventListener("click", () => iconInput.click());
+  iconInput.addEventListener("change", async () => {
+    const file = iconInput.files?.[0];
+    iconInput.value = "";
+    if (!file) return;
+    try {
+      hub.niIcon = await imageFileToIcon(file);
+      renderIconPicker();
+    } catch (err) {
+      toast(tr("Invalid image", "Nieprawidłowy obraz"), String(err), "error");
+    }
   });
 
-  // Top bar actions
-  el<HTMLElement>("btn-top-friends").addEventListener("click", () => {
-    el<HTMLElement>("friends-drawer").classList.toggle("is-open");
+  // Installed mods
+  el("installed-search").addEventListener("input", (e) => {
+    hub.installedFilter = (e.target as HTMLInputElement).value;
+    renderInstalledMods();
   });
-  el<HTMLElement>("btn-close-friends").addEventListener("click", () => {
-    el<HTMLElement>("friends-drawer").classList.remove("is-open");
+  el("btn-open-mods-folder").addEventListener("click", () => {
+    void invoke("open_mods_folder", { profileId: hubTarget()?.id ?? null }).catch((err) =>
+      toast(tr("Could not open folder", "Nie udało się otworzyć folderu"), String(err), "error")
+    );
   });
-  el<HTMLElement>("btn-top-notifications").addEventListener("click", (e) => {
+  el("btn-sync-opt").addEventListener("click", () => void syncOptimization());
+  el("installed-mods").addEventListener("change", async (e) => {
+    const input = (e.target as HTMLElement).closest<HTMLInputElement>("[data-toggle-mod]");
+    if (!input) return;
+    try {
+      state.installedMods = await invoke<InstalledMod[]>("toggle_mod_jar", {
+        profileId: hubTarget()?.id ?? null,
+        fileName: input.dataset.toggleMod,
+        enabled: input.checked,
+      });
+    } catch (err) {
+      toast(tr("Could not toggle mod", "Nie udało się przełączyć moda"), String(err), "error");
+    }
+    renderInstalledMods();
+  });
+  el("installed-mods").addEventListener("click", async (e) => {
+    const btn = (e.target as HTMLElement).closest<HTMLElement>("[data-delete-mod]");
+    if (!btn || !confirmClick(btn)) return;
+    try {
+      state.installedMods = await invoke<InstalledMod[]>("delete_installed_mod", {
+        profileId: hubTarget()?.id ?? null,
+        fileName: btn.dataset.deleteMod,
+      });
+    } catch (err) {
+      toast(tr("Could not delete mod", "Nie udało się usunąć moda"), String(err), "error");
+    }
+    renderInstalledMods();
+  });
+
+  // Browsers
+  wireBrowser("mod");
+  wireBrowser("modpack");
+  el("mods-all-versions").addEventListener("change", () => {
+    hub.browse.mod.page = 1;
+    void runBrowse("mod");
+  });
+  el("packs-magnetic-only").addEventListener("change", () => {
+    hub.browse.modpack.page = 1;
+    void runBrowse("modpack");
+  });
+  el("mods-results-list").addEventListener("click", (e) => {
+    const btn = (e.target as HTMLElement).closest<HTMLElement>("[data-install]");
+    if (btn) void installMod(btn.dataset.install || "");
+  });
+  el("packs-results-list").addEventListener("click", (e) => {
+    const btn = (e.target as HTMLElement).closest<HTMLElement>("[data-install-pack]");
+    if (btn) void installModpack(btn.dataset.installPack || "");
+  });
+}
+
+// ==================== COSMETICS ====================
+let thumbObserver: IntersectionObserver | null = null;
+const pendingThumbs = new Map<string, CosmeticaCatalogItem>();
+let cosmeticsSearchTimer = 0;
+
+async function saveCosmetics(): Promise<void> {
+  try {
+    state.cosmetics = await invoke<SelectedCosmetics>("save_cosmetics", { cosmetics: state.cosmetics });
+    markBridgeSynced();
+  } catch (err) {
+    toast(tr("Could not save cosmetics", "Nie udało się zapisać kosmetyków"), String(err), "error");
+  }
+}
+
+function updateEquippedUi(): void {
+  el("cosmetics-grid")
+    .querySelectorAll<HTMLElement>(".cos-card")
+    .forEach((card) => card.classList.toggle("is-equipped", card.dataset.cid === state.cosmetics.cape));
+}
+
+function renderCosmetics(): void {
+  const local = state.capeSource === "local";
+  el("cape-search-row").classList.toggle("is-hidden", local);
+  el("cape-import-row").classList.toggle("is-hidden", !local);
+
+  const cards: Array<{ id: string; name: string; thumb: string | null; raw: CosmeticaCatalogItem | null }> = [];
+  if (local) {
+    for (const c of state.customCapes) cards.push({ id: c.id, name: c.name, thumb: c.data_url, raw: null });
+  } else {
+    const source =
+      state.cosmeticaResults.length > 0 ? state.cosmeticaResults : state.cosmeticaCatalog.filter((c) => c.category === "cape");
+    const seen = new Set<string>();
+    for (const item of source) {
+      if (seen.has(item.id)) continue;
+      seen.add(item.id);
+      cards.push({ id: item.id, name: item.name, thumb: skinStage.getCachedAssets(item.id)?.thumbnailDataUrl ?? null, raw: item });
+    }
+  }
+
+  thumbObserver?.disconnect();
+  pendingThumbs.clear();
+
+  const grid = el("cosmetics-grid");
+  if (cards.length === 0) {
+    grid.innerHTML = `<div class="empty" style="grid-column:1/-1">${escapeHtml(
+      local
+        ? tr("No imported capes yet. Import a 64×32 cape PNG.", "Brak zaimportowanych peleryn. Zaimportuj plik PNG 64×32.")
+        : tr("No capes found.", "Nie znaleziono peleryn.")
+    )}</div>`;
+    return;
+  }
+
+  const check = `<span class="cos-check"><svg viewBox="0 0 12 12"><path d="m2.5 6.2 2.3 2.3 4.7-5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span>`;
+  const hasMore = !local && state.cosmeticaResults.length > 0 && state.cosmeticaPage < state.cosmeticaPages;
+  grid.innerHTML =
+    cards
+      .map((c) => {
+        if (!c.thumb && c.raw && (c.raw.thumbnailUrl || c.raw.textureUrl)) pendingThumbs.set(c.id, c.raw);
+        return `
+      <button class="cos-card ${state.cosmetics.cape === c.id ? "is-equipped" : ""}" data-cid="${escapeHtml(c.id)}">
+        <span class="cos-swatch" data-swatch-id="${escapeHtml(c.id)}">${
+          c.thumb ? `<img src="${escapeHtml(c.thumb)}" alt="" loading="lazy" decoding="async" />` : ""
+        }</span>
+        <span class="cos-name">${escapeHtml(c.name)}</span>
+        ${check}
+      </button>`;
+      })
+      .join("") +
+    (hasMore ? `<button class="btn btn-ghost btn-xs load-more">${escapeHtml(tr("Load more", "Załaduj więcej"))}</button>` : "");
+
+  if (pendingThumbs.size === 0) return;
+  const observer = new IntersectionObserver(
+    (entries, obs) => {
+      for (const entry of entries) {
+        if (!entry.isIntersecting) continue;
+        const sw = entry.target as HTMLElement;
+        obs.unobserve(sw);
+        const raw = pendingThumbs.get(sw.dataset.swatchId || "");
+        if (!raw) continue;
+        pendingThumbs.delete(raw.id);
+        void skinStage.fetchItemAssets(raw).then((assets) => {
+          if (!assets?.thumbnailDataUrl || !sw.isConnected || sw.childElementCount > 0) return;
+          const img = document.createElement("img");
+          img.alt = "";
+          img.decoding = "async";
+          img.src = assets.thumbnailDataUrl;
+          sw.appendChild(img);
+        });
+      }
+    },
+    { root: grid, rootMargin: "200px 0px" }
+  );
+  thumbObserver = observer;
+  grid.querySelectorAll<HTMLElement>(".cos-swatch").forEach((sw) => {
+    if (pendingThumbs.has(sw.dataset.swatchId || "")) observer.observe(sw);
+  });
+}
+
+async function searchCosmetica(page: number): Promise<void> {
+  const query = state.cosmeticsSearch.trim();
+  if (!query && page <= 1) {
+    state.cosmeticaResults = [];
+    renderCosmetics();
+    return;
+  }
+  try {
+    const res = await invoke<CosmeticaSearchResult>("cosmetica_search", { query, category: "cape", page, pageSize: 24 });
+    state.cosmeticaPage = res.page;
+    state.cosmeticaPages = res.estimated_pages;
+    state.cosmeticaResults = page <= 1 ? res.items : [...state.cosmeticaResults, ...res.items];
+    const merged = new Map<string, CosmeticaCatalogItem>();
+    for (const i of state.cosmeticaCatalog) merged.set(i.id, i);
+    for (const i of res.items) merged.set(i.id, i);
+    state.cosmeticaCatalog = Array.from(merged.values());
+    skinStage.setCosmeticaCatalog(state.cosmeticaCatalog);
+    renderCosmetics();
+  } catch (err) {
+    toast("Cosmetica", String(err), "error");
+  }
+}
+
+async function equipCape(id: string | null): Promise<void> {
+  state.cosmetics.cape = id;
+  updateEquippedUi();
+  skinStage.applyCosmetics(state.cosmetics);
+  await saveCosmetics();
+  updateEquippedUi();
+}
+
+async function importCape(file: File): Promise<void> {
+  try {
+    const dataUrl = await readFileAsDataUrl(file);
+    const img = await loadImage(dataUrl);
+    if (img.width < 64 || img.width !== img.height * 2) {
+      throw new Error(tr("Cape must be a 64×32 (or larger 2:1) PNG.", "Peleryna musi być plikiem PNG 64×32 (lub większym 2:1)."));
+    }
+    const before = new Set(state.customCapes.map((c) => c.id));
+    state.customCapes = await invoke<CustomCapeInfo[]>("import_custom_cape", { fileName: file.name, dataBase64: dataUrl });
+    skinStage.setCustomCapes(state.customCapes);
+    const added = state.customCapes.find((c) => !before.has(c.id));
+    renderCosmetics();
+    if (added) await equipCape(added.id);
+    toast(tr("Cape imported", "Zaimportowano pelerynę"), added?.name || file.name);
+  } catch (err) {
+    toast(tr("Import failed", "Import nieudany"), err instanceof Error ? err.message : String(err), "error");
+  }
+}
+
+function renderSkinPane(): void {
+  setSegActive(el("skin-model-seg"), "skinmodel", state.cosmetics.skin_model === "slim" ? "slim" : "classic");
+  const uploaded = Boolean(state.cosmetics.skin_url && state.cosmetics.skin_url.startsWith("data:image/"));
+  el<HTMLButtonElement>("btn-reset-skin").disabled = !uploaded;
+  el("skin-source-note").textContent = uploaded
+    ? tr("Using an uploaded skin (launcher preview).", "Używany jest wgrany skin (podgląd w launcherze).")
+    : tr("Using your account skin.", "Używany jest skin z konta.");
+}
+
+async function uploadSkin(file: File): Promise<void> {
+  try {
+    const dataUrl = await readFileAsDataUrl(file);
+    const img = await loadImage(dataUrl);
+    if (img.width !== 64 || (img.height !== 64 && img.height !== 32)) {
+      throw new Error(tr("Skin must be a 64×64 or 64×32 PNG.", "Skin musi być plikiem PNG 64×64 lub 64×32."));
+    }
+    state.cosmetics.skin_url = dataUrl;
+    await saveCosmetics();
+    applyCurrentSkin();
+    renderSkinPane();
+  } catch (err) {
+    toast(tr("Upload failed", "Wgrywanie nieudane"), err instanceof Error ? err.message : String(err), "error");
+  }
+}
+
+// ==================== SETTINGS ====================
+let configSaveTimer = 0;
+
+function scheduleConfigSave(delay: number): void {
+  window.clearTimeout(configSaveTimer);
+  configSaveTimer = window.setTimeout(() => void saveConfig(), delay);
+}
+
+async function saveConfig(): Promise<void> {
+  try {
+    state.config = await invoke<LauncherConfig>("save_config", { config: state.config });
+  } catch (err) {
+    toast(tr("Could not save settings", "Nie udało się zapisać ustawień"), String(err), "error");
+  }
+}
+
+function renderRam(): void {
+  const slider = el<HTMLInputElement>("set-max-ram");
+  const mem = state.memory;
+  const total = mem?.total_mb || 16384;
+  const max = Math.max(2048, Math.floor((total - 1024) / 256) * 256);
+  slider.max = String(max);
+  slider.value = String(Math.min(max, Math.max(1024, state.config.max_ram_mb)));
+  setRangeFill(slider);
+  el("val-max-ram").textContent = slider.value;
+  el("ram-total").textContent = formatGb(max);
+
+  const rec = el("ram-recommended");
+  if (mem) {
+    const recMb = Math.min(max, mem.recommended_max_mb);
+    const pct = ((recMb - 1024) / Math.max(1, max - 1024)) * 100;
+    rec.style.setProperty("--rec", `${Math.max(8, Math.min(92, pct))}%`);
+    rec.textContent = `▲ ${tr("recommended", "zalecane")} ${formatGb(recMb)}`;
+    el("ram-system-note").textContent = tr(
+      `System: ${formatGb(mem.total_mb)} total · ${formatGb(mem.available_mb)} free`,
+      `System: ${formatGb(mem.total_mb)} łącznie · ${formatGb(mem.available_mb)} wolne`
+    );
+  } else {
+    rec.textContent = "";
+    el("ram-system-note").textContent = "";
+  }
+}
+
+function renderJava(): void {
+  const path = state.config.java_path || "";
+  el<HTMLInputElement>("set-java-path").value = path;
+  const options: DropdownOption[] = state.javaInstalls.map((j) => ({
+    value: j.path,
+    label: `Java ${j.major_version ?? "?"} · ${j.vendor || j.version}${j.is_recommended ? " ★" : ""}`,
+    sub: j.path,
+  }));
+  renderCustomDropdown(
+    el("java-install-dropdown"),
+    options,
+    path,
+    (val) => {
+      state.config.java_path = val;
+      renderJava();
+      void saveConfig();
+    },
+    options.length ? tr("Custom path", "Własna ścieżka") : tr("No Java installations found", "Nie znaleziono instalacji Javy")
+  );
+  const found = state.javaInstalls.find((j) => j.path === path);
+  const status = el("java-status");
+  if (found?.major_version) {
+    status.textContent =
+      found.major_version >= 25 ? `Java ${found.major_version} ✓` : `Java ${found.major_version} · ${tr("needs 25", "wymagana 25")}`;
+  } else {
+    status.textContent = path && path !== "java" ? tr("Custom", "Własna") : tr("Auto", "Automatycznie");
+  }
+}
+
+async function detectJava(): Promise<void> {
+  const btn = el<HTMLButtonElement>("btn-detect-java");
+  btn.disabled = true;
+  try {
+    state.javaInstalls = await invoke<JavaInstallation[]>("detect_java_installations");
+    renderJava();
+  } catch (err) {
+    toast("Java", String(err), "error");
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+function populateSettings(): void {
+  setSegActive(el("launcher-lang-bar"), "lang", isPolish() ? "pl_PL" : "en_US");
+  setSegActive(el("close-on-launch-seg"), "closeonlaunch", String(Boolean(state.config.close_on_launch)));
+  renderThemeSwatches();
+  renderRam();
+  renderJava();
+  el<HTMLTextAreaElement>("set-jvm-args").value = state.config.jvm_args || "";
+  el<HTMLInputElement>("set-ms-client-id").value = state.config.ms_client_id || "";
+}
+
+function applyLauncherLanguage(lang?: string | null): void {
+  state.config.ui_language = setUiLanguage(lang);
+  applyStaticDomTranslations();
+  setLaunchStatus(lastLaunchStatus);
+  renderAccounts();
+  renderActiveVersionLabel();
+  populateSettings();
+  renderBridgeStatus(el("bridge-status").dataset.state !== "error");
+  if (openOverlayId === "versions") {
+    renderActiveVersionLabel();
+    renderHubTab();
+    renderInstalledMods();
+  }
+  if (openOverlayId === "cosmetics") {
+    renderCosmetics();
+    renderSkinPane();
+  }
+}
+
+// ==================== WIRING ====================
+function wireUi(): void {
+  // Global: dismiss popovers / dropdowns; Esc closes the top-most layer
+  document.addEventListener("click", (e) => {
+    closeDropdowns();
+    if (!(e.target as HTMLElement).closest(".account-anchor")) closeAccountPopover();
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape") return;
+    if (document.querySelector(".account-anchor.is-open")) closeAccountPopover();
+    else if (openOverlayId) closeOverlay();
+  });
+  document.querySelectorAll<HTMLElement>("[data-close-overlay]").forEach((b) => b.addEventListener("click", () => closeOverlay()));
+  window.addEventListener("resize", () => skinStage.updatePositionFromSlot());
+
+  // Home
+  el("btn-open-settings").addEventListener("click", () => openOverlay("settings"));
+  el("btn-open-versions").addEventListener("click", () => openOverlay("versions"));
+  el("btn-open-cosmetics").addEventListener("click", () => openOverlay("cosmetics"));
+  el("btn-account-pill").addEventListener("click", (e) => {
     e.stopPropagation();
-    el<HTMLElement>("notifications-popover").classList.toggle("is-hidden");
+    toggleAccountPopover();
   });
-  el<HTMLElement>("btn-clear-notifications").addEventListener("click", () => {
-    state.notifications = state.notifications.filter((n) => n.status === "active");
-    renderNotifications();
-  });
-  el<HTMLElement>("btn-top-account").addEventListener("click", () => {
-    el<HTMLElement>("modal-accounts").classList.remove("is-hidden");
-  });
-
-  // Skin controls
-  el<HTMLElement>("skin-anim-toggle").addEventListener("click", () => {
-    const walking = skinStage.toggleWalking();
-    state.skinWalking = walking;
-    el<HTMLElement>("skin-anim-toggle").classList.toggle("is-on", walking);
-  });
-  el<HTMLElement>("skin-reset-cam").addEventListener("click", () => skinStage.resetCamera());
-
-  // Home controls & bottom bar
-  el<HTMLElement>("btn-show-all-versions").addEventListener("click", () => switchView("versions"));
-  el<HTMLElement>("btn-play").addEventListener("click", () => void launchProfile());
-  // Cursor-reveal glow on the dock PLAY button
-  const playBtn = el<HTMLElement>("btn-play");
+  const playBtn = el<HTMLButtonElement>("btn-play");
+  playBtn.addEventListener("click", () => void launchGame());
   playBtn.addEventListener("pointermove", (e) => {
     const r = playBtn.getBoundingClientRect();
     playBtn.style.setProperty("--mx", `${e.clientX - r.left}px`);
     playBtn.style.setProperty("--my", `${e.clientY - r.top}px`);
-  }, { passive: true });
-  window.addEventListener("resize", () => updateNavIndicator(false));
-  void document.fonts?.ready.then(() => updateNavIndicator(false));
-  el<HTMLElement>("btn-toggle-console").addEventListener("click", () => {
-    el<HTMLElement>("console-drawer").classList.toggle("is-collapsed");
   });
-  el<HTMLElement>("btn-clear-console").addEventListener("click", () => {
-    el<HTMLElement>("game-console-output").textContent = "";
+  el("skin-anim-toggle").addEventListener("click", () => {
+    el("skin-anim-toggle").classList.toggle("is-on", skinStage.toggleWalking());
   });
-  el<HTMLElement>("btn-home-sync-opt").addEventListener("click", async () => {
-    pushNotification(
-      tr("Optimization", "Optymalizacja"),
-      tr("Syncing FPS pack (Sodium/Iris/Lithium)...", "Synchronizuję pakiet FPS (Sodium/Iris/Lithium)..."),
-      40,
-      "active",
-      "sync-opt"
-    );
+  el("skin-reset-cam").addEventListener("click", () => skinStage.resetCamera());
+
+  // Accounts
+  wireTabs(el("account-popover"), "acc-add-tabs", "acctab", "accpane");
+  el("account-list").addEventListener("click", async (e) => {
+    const target = e.target as HTMLElement;
+    const remove = target.closest<HTMLElement>("[data-remove-aid]");
     try {
-      const rep = await invoke<SyncOptimizationReport>("sync_default_optimization_mods", {
-        profileId: state.config.active_profile_id,
-      });
-      pushNotification(
-        tr("Pack synced", "Pakiet zsynchronizowany"),
-        tr(`Installed: ${rep.installed.length}, skipped: ${rep.skipped.length}`, `Zainstalowano: ${rep.installed.length}, pominięto: ${rep.skipped.length}`),
-        100,
-        "done",
-        "sync-opt"
-      );
+      if (remove) {
+        state.accounts = await invoke<MinecraftAccount[]>("remove_account", { accountId: remove.dataset.removeAid });
+      } else {
+        const row = target.closest<HTMLElement>(".account-row");
+        if (!row || row.classList.contains("is-active")) return;
+        state.accounts = await invoke<MinecraftAccount[]>("set_active_account", { accountId: row.dataset.aid });
+      }
+      await syncModelToAccount();
+      renderAccounts();
+      markBridgeSynced();
     } catch (err) {
-      pushNotification(tr("Sync error", "Błąd synchronizacji"), String(err), 100, "error", "sync-opt");
+      toast(tr("Account error", "Błąd konta"), String(err), "error");
     }
   });
-
-  // Versions controls
-  document.querySelectorAll("#versions-filter-bar .seg-btn").forEach((b) => {
-    b.addEventListener("click", () => {
-      document.querySelectorAll("#versions-filter-bar .seg-btn").forEach((x) => x.classList.remove("is-active"));
-      b.classList.add("is-active");
-      state.versionFilter = (b as HTMLElement).dataset.vfilter as VersionFilter;
-      renderVersionsView();
-    });
+  el("btn-ms-login").addEventListener("click", () => void startMicrosoftLogin());
+  el("btn-ms-copy").addEventListener("click", () => {
+    void navigator.clipboard
+      .writeText(el("ms-user-code").textContent || "")
+      .then(() => toast(tr("Code copied", "Skopiowano kod")))
+      .catch(() => {});
   });
-  el<HTMLInputElement>("versions-search").addEventListener("input", (e) => {
-    state.versionsSearch = (e.target as HTMLInputElement).value;
-    renderVersionsView();
-  });
-  el<HTMLElement>("btn-new-instance").addEventListener("click", openNewInstanceModal);
-  el<HTMLElement>("btn-confirm-new-instance").addEventListener("click", async () => {
-    const name = el<HTMLInputElement>("new-inst-name").value.trim();
-    if (!name) return;
-    const created = await invoke<Profile>("create_profile", {
-      name,
-      mcVersion: state.newInstMc,
-      loader: state.newInstLoader,
-    });
-    state.profiles = await invoke<Profile[]>("get_profiles");
-    state.config = await invoke<LauncherConfig>("get_config");
-    state.selectedVersionProfileId = created.id;
-    el<HTMLElement>("modal-new-instance").classList.add("is-hidden");
-    renderProfilesEverywhere();
-  });
-  el<HTMLElement>("btn-version-play").addEventListener("click", () => void launchProfile(state.selectedVersionProfileId));
-  el<HTMLElement>("btn-version-files").addEventListener("click", async () => {
-    if (state.selectedVersionProfileId) {
-      await invoke("open_profile_folder", { profileId: state.selectedVersionProfileId });
-    }
-  });
-  el<HTMLElement>("btn-version-settings").addEventListener("click", () => {
-    const prof = state.profiles.find((p) => p.id === state.selectedVersionProfileId);
-    if (prof) openInstanceSettingsModal(prof);
-  });
-  el<HTMLElement>("btn-save-instance-settings").addEventListener("click", async () => {
-    const name = el<HTMLInputElement>("edit-inst-name").value.trim();
-    await invoke("update_profile_settings", {
-      profileId: state.selectedVersionProfileId,
-      name: name || null,
-      mcVersion: state.editInstMc,
-      loader: state.editInstLoader,
-      rendererBackend: state.editInstRenderer,
-    });
-    state.profiles = await invoke<Profile[]>("get_profiles");
-    el<HTMLElement>("modal-instance-settings").classList.add("is-hidden");
-    renderProfilesEverywhere();
-  });
-  el<HTMLElement>("btn-version-delete").addEventListener("click", async () => {
-    if (!state.selectedVersionProfileId) return;
-    state.profiles = await invoke<Profile[]>("delete_profile", { profileId: state.selectedVersionProfileId });
-    state.config = await invoke<LauncherConfig>("get_config");
-    state.selectedVersionProfileId = state.config.active_profile_id;
-    renderProfilesEverywhere();
-  });
-
-  // Mods & Creator controls
-  document.querySelectorAll("#mods-mode-bar .seg-btn").forEach((b) => {
-    b.addEventListener("click", () => {
-      document.querySelectorAll("#mods-mode-bar .seg-btn").forEach((x) => x.classList.remove("is-active"));
-      b.classList.add("is-active");
-      state.modsMode = (b as HTMLElement).dataset.mmode as ModsMode;
-      void searchModrinthNow();
-    });
-  });
-  document.querySelectorAll("#mods-cat-bar .seg-btn").forEach((b) => {
-    b.addEventListener("click", () => {
-      document.querySelectorAll("#mods-cat-bar .seg-btn").forEach((x) => x.classList.remove("is-active"));
-      b.classList.add("is-active");
-      state.modsCategory = (b as HTMLElement).dataset.mcat as ModCategory;
-      void searchModrinthNow();
-    });
-  });
-  el<HTMLElement>("btn-mods-search").addEventListener("click", () => void searchModrinthNow());
-  el<HTMLInputElement>("mods-search-input").addEventListener("keydown", (e) => {
-    if (e.key === "Enter") void searchModrinthNow();
-  });
-  el<HTMLElement>("btn-refresh-cart").addEventListener("click", () => void refreshTargetMods());
-  el<HTMLElement>("btn-save-pack-profile").addEventListener("click", () => {
-    openPromptModal(
-      tr("Save as New Profile", "Zapisz jako nowy profil"),
-      tr("New profile / pack name", "Nazwa nowego profilu / paczki"),
-      tr("My Pack 26.1.2", "Moja Paczka 26.1.2"),
-      async (name) => {
-        const created = await invoke<Profile>("save_profile_snapshot", {
-          sourceProfileId: state.modsTargetProfileId || state.config.active_profile_id,
-          newName: name,
-        });
-        state.profiles = await invoke<Profile[]>("get_profiles");
-        state.config = await invoke<LauncherConfig>("get_config");
-        state.modsTargetProfileId = created.id;
-        renderProfilesEverywhere();
-        pushNotification(
-          tr("Profile created", "Utworzono profil"),
-          tr(`Saved pack as '${created.name}'`, `Zapisano paczkę jako '${created.name}'`),
-          100,
-          "done"
-        );
-      }
-    );
-  });
-
-  // Cosmetics controls
-  document.querySelectorAll(".cat-pill").forEach((p) => {
-    p.addEventListener("click", () => {
-      document.querySelectorAll(".cat-pill").forEach((x) => x.classList.remove("is-active"));
-      p.classList.add("is-active");
-      state.cosmeticCategory = (p as HTMLElement).dataset.ccat as CosmeticCategory;
-      state.cosmeticaSearchResults = [];
-      renderCosmeticsView();
-      void searchCosmeticaNow(1);
-    });
-  });
-  el<HTMLElement>("btn-cosmetics-clear").addEventListener("click", async () => {
-    state.cosmetics = { ...state.cosmetics, cape: null, hat: null, wings: null, aura: null, shoulder: null };
-    state.cosmetics = await invoke<SelectedCosmetics>("save_cosmetics", { cosmetics: state.cosmetics });
-    skinStage.applyCosmetics(state.cosmetics);
-    renderCosmeticsView();
-  });
-  const importCosmeticaUser = async () => {
-    const query = el<HTMLInputElement>("cosmetics-search-input")?.value.trim() || "";
-    if (!query) return;
-    try {
-      const res = await invoke<CosmeticaLoadoutResult>("cosmetica_lookup_user", { query });
-      state.importedLoadout = res;
-      state.cosmeticaCatalog = await invoke<CosmeticaCatalogItem[]>("cosmetica_get_catalog");
-      skinStage.setCosmeticaCatalog(state.cosmeticaCatalog);
-      state.cosmetics = {
-        ...state.cosmetics,
-        cape: res.cape,
-        hat: res.hat,
-        wings: res.wings,
-        shoulder: res.shoulder,
-      };
-      state.cosmetics = await invoke<SelectedCosmetics>("save_cosmetics", { cosmetics: state.cosmetics });
-      skinStage.applyCosmetics(state.cosmetics);
-      renderCosmeticsView();
-      pushNotification("Cosmetica API", tr(`Imported profile: ${res.username}`, `Zaimportowano profil: ${res.username}`), 100, "done");
-    } catch (err) {
-      pushNotification("Cosmetica API", String(err), 100, "error");
-    }
-  };
-  let cosmeticaSearchTimer: number | null = null;
-  el<HTMLInputElement>("cosmetics-search-input")?.addEventListener("input", (e) => {
-    state.cosmeticsSearch = (e.target as HTMLInputElement).value;
-    if (cosmeticaSearchTimer !== null) window.clearTimeout(cosmeticaSearchTimer);
-    cosmeticaSearchTimer = window.setTimeout(() => {
-      void searchCosmeticaNow(1);
-    }, 280);
-  });
-  el<HTMLInputElement>("cosmetics-search-input")?.addEventListener("keydown", (e) => {
-    if (e.key === "Enter") void searchCosmeticaNow(1);
-  });
-  el<HTMLElement>("btn-cosmetica-import")?.addEventListener("click", () => void importCosmeticaUser());
-  el<HTMLElement>("btn-cosmetica-apply-all")?.addEventListener("click", async () => {
-    if (!state.importedLoadout) return;
-    state.cosmetics = {
-      ...state.cosmetics,
-      cape: state.importedLoadout.cape,
-      hat: state.importedLoadout.hat,
-      wings: state.importedLoadout.wings,
-      shoulder: state.importedLoadout.shoulder,
-    };
-    state.cosmetics = await invoke<SelectedCosmetics>("save_cosmetics", { cosmetics: state.cosmetics });
-    skinStage.applyCosmetics(state.cosmetics);
-    renderCosmeticsView();
-  });
-  el<HTMLElement>("btn-cosmetica-dismiss")?.addEventListener("click", () => {
-    state.importedLoadout = null;
-    renderCosmeticsView();
-  });
-  const applyPresetByIndex = async (idx: number) => {
-    if (state.cosmeticPresets.length === 0) return;
-    state.presetIndex = (idx + state.cosmeticPresets.length) % state.cosmeticPresets.length;
-    const p = state.cosmeticPresets[state.presetIndex];
-    state.cosmetics = { ...state.cosmetics, cape: p.cape, hat: p.hat, wings: p.wings, aura: p.aura, shoulder: p.shoulder ?? null };
-    state.cosmetics = await invoke<SelectedCosmetics>("save_cosmetics", { cosmetics: state.cosmetics });
-    skinStage.applyCosmetics(state.cosmetics);
-    renderCosmeticsView();
-  };
-  el<HTMLElement>("btn-preset-prev").addEventListener("click", () => void applyPresetByIndex(state.presetIndex - 1));
-  el<HTMLElement>("btn-preset-next").addEventListener("click", () => void applyPresetByIndex(state.presetIndex + 1));
-  el<HTMLElement>("btn-preset-save").addEventListener("click", () => {
-    openPromptModal(
-      tr("Save Outfit", "Zapisz outfit"),
-      tr("Cosmetic preset name", "Nazwa presetu kosmetyków"),
-      tr("My Outfit", "Mój Outfit"),
-      async (name) => {
-        state.cosmeticPresets = await invoke<CosmeticPreset[]>("save_cosmetic_preset", {
-          name,
-          cosmetics: state.cosmetics,
-        });
-        state.presetIndex = state.cosmeticPresets.length - 1;
-        renderCosmeticsView();
-      }
-    );
-  });
-
-  document.querySelectorAll("#launcher-lang-bar .seg-btn").forEach((b) => {
-    b.addEventListener("click", async () => {
-      const lang = (b as HTMLElement).dataset.lang || "en_US";
-      applyLauncherLanguage(lang);
-      state.config = await invoke<LauncherConfig>("save_config", { config: state.config });
-    });
-  });
-
-  // Settings subtabs & save buttons
-  document.querySelectorAll("#settings-subtabs .seg-btn").forEach((b) => {
-    b.addEventListener("click", () => {
-      const tab = (b as HTMLElement).dataset.stab as SettingsTabId;
-      state.settingsTab = tab;
-      document.querySelectorAll("#settings-subtabs .seg-btn").forEach((x) => x.classList.remove("is-active"));
-      b.classList.add("is-active");
-      document.querySelectorAll(".settings-pane").forEach((p) => {
-        p.classList.toggle("is-active", (p as HTMLElement).dataset.spane === tab);
-      });
-    });
-  });
-  el<HTMLInputElement>("set-min-ram").addEventListener("input", (e) => {
-    const v = Number((e.target as HTMLInputElement).value);
-    state.config.min_ram_mb = v;
-    el<HTMLElement>("val-min-ram").textContent = `${v} MB`;
-  });
-  el<HTMLInputElement>("set-max-ram").addEventListener("input", (e) => {
-    const v = Number((e.target as HTMLInputElement).value);
-    state.config.max_ram_mb = v;
-    el<HTMLElement>("val-max-ram").textContent = `${v} MB`;
-  });
-  el<HTMLElement>("btn-detect-java").addEventListener("click", async () => {
-    state.javaInstalls = await invoke<JavaInstallation[]>("detect_java_installations");
-    populateSettingsInputs();
-  });
-  const saveLauncherCfg = async () => {
-    state.config.close_on_launch = el<HTMLInputElement>("set-close-on-launch").checked;
-    state.config.ms_client_id = el<HTMLInputElement>("set-ms-client-id").value.trim() || null;
-    state.config.java_path = el<HTMLInputElement>("set-java-path").value.trim() || "java";
-    state.config.jvm_args = el<HTMLTextAreaElement>("set-jvm-args").value.trim();
-    state.config = await invoke<LauncherConfig>("save_config", { config: state.config });
-    renderProfilesEverywhere();
-    pushNotification(tr("Settings saved", "Ustawienia zapisane"), tr("Launcher configuration updated.", "Konfiguracja launchera zaktualizowana."), 100, "done");
-  };
-  el<HTMLElement>("btn-save-general").addEventListener("click", () => void saveLauncherCfg());
-  el<HTMLElement>("btn-save-java").addEventListener("click", () => void saveLauncherCfg());
-
-  el<HTMLInputElement>("set-blur-strength").addEventListener("input", (e) => {
-    state.uiTheme.blur_strength = Number((e.target as HTMLInputElement).value);
-    applyThemeToCss(state.uiTheme);
-  });
-  el<HTMLInputElement>("set-blur-strength").addEventListener("change", () => void persistUiTheme());
-  el<HTMLInputElement>("set-dark-glass").addEventListener("change", (e) => {
-    state.uiTheme.dark_glass = (e.target as HTMLInputElement).checked;
-    applyThemeToCss(state.uiTheme);
-    void persistUiTheme();
-  });
-  el<HTMLElement>("btn-open-account-modal-from-settings").addEventListener("click", () => {
-    el<HTMLElement>("modal-accounts").classList.remove("is-hidden");
-  });
-
-  // Social drawer controls
-  document.querySelectorAll("#friends-tab-bar .seg-btn").forEach((b) => {
-    b.addEventListener("click", () => {
-      document.querySelectorAll("#friends-tab-bar .seg-btn").forEach((x) => x.classList.remove("is-active"));
-      b.classList.add("is-active");
-      state.friendsTab = (b as HTMLElement).dataset.ftab as "friend" | "group";
-      renderSocialDrawer();
-    });
-  });
-  el<HTMLElement>("btn-copy-friend-code").addEventListener("click", async () => {
-    await navigator.clipboard.writeText(state.social.my_friend_code);
-    pushNotification(tr("Code copied", "Skopiowano kod"), state.social.my_friend_code, 100, "done");
-  });
-  el<HTMLElement>("btn-add-social").addEventListener("click", async () => {
-    const inp = el<HTMLInputElement>("friend-add-input");
-    const val = inp.value.trim();
-    if (!val) return;
-    await invoke("add_social_entry", {
-      name: val,
-      kind: state.friendsTab,
-      friendCode: val.startsWith("#") ? val : null,
-    });
-    inp.value = "";
-    state.social = await invoke<SocialData>("get_social_data");
-    renderSocialDrawer();
-  });
-  const sendSocialMsg = async (isInvite = false) => {
-    if (!state.selectedChatTargetId) return;
-    const inp = el<HTMLInputElement>("social-chat-input");
-    const text = isInvite ? tr("Join me in Magnetic Client!", "Zapraszam do wspólnej gry w Magnetic Client!") : inp.value.trim();
-    if (!text) return;
-    state.social = await invoke<SocialData>("send_social_message", {
-      targetId: state.selectedChatTargetId,
-      text,
-      isInvite,
-    });
-    if (!isInvite) inp.value = "";
-    renderSocialDrawer();
-  };
-  el<HTMLElement>("btn-send-chat").addEventListener("click", () => void sendSocialMsg(false));
-  el<HTMLElement>("social-chat-input").addEventListener("keydown", (e) => {
-    if (e.key === "Enter") void sendSocialMsg(false);
-  });
-  el<HTMLElement>("btn-send-invite").addEventListener("click", () => void sendSocialMsg(true));
-
-  // Accounts modal controls
-  el<HTMLElement>("btn-add-offline").addEventListener("click", async () => {
-    const inp = el<HTMLInputElement>("offline-username-input");
-    const username = inp.value.trim();
-    if (!username) return;
-    state.accounts = await invoke<MinecraftAccount[]>("add_offline_account", { username });
-    inp.value = "";
-    renderAccountsEverywhere();
-  });
-  el<HTMLElement>("btn-ms-login").addEventListener("click", async () => {
-    const resp = await invoke<DeviceCodeStartResponse>("start_microsoft_login");
-    state.msVerifyUrl = resp.verification_uri;
-    el<HTMLElement>("ms-login-box").classList.remove("is-hidden");
-    el<HTMLElement>("ms-login-msg").textContent = resp.message;
-    el<HTMLElement>("ms-user-code").textContent = resp.user_code;
-    if (state.msPollTimer) window.clearInterval(state.msPollTimer);
-    state.msPollTimer = window.setInterval(async () => {
-      const poll = await invoke<MicrosoftPollResponse>("poll_microsoft_login", { deviceCode: resp.device_code });
-      if (poll.status === "success") {
-        if (state.msPollTimer) window.clearInterval(state.msPollTimer);
-        state.accounts = await invoke<MinecraftAccount[]>("get_accounts");
-        el<HTMLElement>("ms-login-box").classList.add("is-hidden");
-        renderAccountsEverywhere();
-      } else if (poll.status === "error") {
-        if (state.msPollTimer) window.clearInterval(state.msPollTimer);
-        el<HTMLElement>("ms-login-msg").textContent = poll.message;
-      }
-    }, Math.max(3, resp.interval) * 1000);
-  });
-  el<HTMLElement>("btn-ms-open-url").addEventListener("click", () => {
+  el("btn-ms-open-url").addEventListener("click", () => {
     if (state.msVerifyUrl) void openUrl(state.msVerifyUrl);
   });
-
-  // Modal close & prompt confirm
-  document.querySelectorAll("[data-close-modal]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const mid = (btn as HTMLElement).dataset.closeModal!;
-      el<HTMLElement>(mid).classList.add("is-hidden");
-    });
-  });
-  el<HTMLElement>("btn-modal-prompt-confirm").addEventListener("click", async () => {
-    const val = el<HTMLInputElement>("modal-prompt-input").value.trim();
-    if (!val || !state.promptConfirmHandler) return;
-    el<HTMLElement>("modal-prompt").classList.add("is-hidden");
-    await state.promptConfirmHandler(val);
+  el("btn-add-offline").addEventListener("click", () => void addOfflineAccount());
+  el("offline-username-input").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") void addOfflineAccount();
   });
 
-  const panoramaBg = new PanoramaBackgroundController(el<HTMLCanvasElement>("panorama-canvas"));
+  // Cosmetics
+  wireTabs(el("overlay-cosmetics"), "cos-tabs", "costab", "cospane", (tab) => {
+    if (tab === "skin") renderSkinPane();
+  });
+  el("cape-source-tabs").addEventListener("click", (e) => {
+    const btn = (e.target as HTMLElement).closest<HTMLElement>("[data-capesrc]");
+    if (!btn) return;
+    state.capeSource = btn.dataset.capesrc === "local" ? "local" : "cosmetica";
+    setSegActive(el("cape-source-tabs"), "capesrc", state.capeSource);
+    renderCosmetics();
+  });
+  el("cosmetics-search-input").addEventListener("input", (e) => {
+    state.cosmeticsSearch = (e.target as HTMLInputElement).value;
+    window.clearTimeout(cosmeticsSearchTimer);
+    cosmeticsSearchTimer = window.setTimeout(() => void searchCosmetica(1), 350);
+  });
+  el("cosmetics-grid").addEventListener("click", (e) => {
+    const target = e.target as HTMLElement;
+    if (target.closest(".load-more")) {
+      void searchCosmetica(state.cosmeticaPage + 1);
+      return;
+    }
+    const card = target.closest<HTMLElement>(".cos-card");
+    if (!card) return;
+    const cid = card.dataset.cid || null;
+    void equipCape(state.cosmetics.cape === cid ? null : cid);
+  });
+  el("btn-cosmetics-unequip").addEventListener("click", () => void equipCape(null));
+  const capeInput = el<HTMLInputElement>("cape-file-input");
+  el("btn-import-cape").addEventListener("click", () => capeInput.click());
+  capeInput.addEventListener("change", () => {
+    const file = capeInput.files?.[0];
+    capeInput.value = "";
+    if (file) void importCape(file);
+  });
+  el("skin-model-seg").addEventListener("click", async (e) => {
+    const btn = (e.target as HTMLElement).closest<HTMLElement>("[data-skinmodel]");
+    if (!btn) return;
+    state.cosmetics.skin_model = btn.dataset.skinmodel === "slim" ? "slim" : "classic";
+    renderSkinPane();
+    applyCurrentSkin();
+    await saveCosmetics();
+  });
+  const skinInput = el<HTMLInputElement>("skin-file-input");
+  el("btn-upload-skin").addEventListener("click", () => skinInput.click());
+  skinInput.addEventListener("change", () => {
+    const file = skinInput.files?.[0];
+    skinInput.value = "";
+    if (file) void uploadSkin(file);
+  });
+  el("btn-reset-skin").addEventListener("click", async () => {
+    state.cosmetics.skin_url = null;
+    const acc = getActiveAccount();
+    if (acc) state.cosmetics.skin_model = acc.slim ? "slim" : "classic";
+    await saveCosmetics();
+    applyCurrentSkin();
+    renderSkinPane();
+  });
 
-  // Tauri live events (Bridge, Download progress, Game logs/status)
+  // Instances / mods / modpacks hub
+  wireHub();
+
+  // Settings
+  wireTabs(el("overlay-settings"), "settings-tabs", "settab", "setpane", (tab) => {
+    if (tab === "sync") void refreshBridgeStatus();
+  });
+  el("launcher-lang-bar").addEventListener("click", (e) => {
+    const btn = (e.target as HTMLElement).closest<HTMLElement>("[data-lang]");
+    if (!btn) return;
+    applyLauncherLanguage(btn.dataset.lang);
+    void saveConfig();
+  });
+  el("close-on-launch-seg").addEventListener("click", (e) => {
+    const btn = (e.target as HTMLElement).closest<HTMLElement>("[data-closeonlaunch]");
+    if (!btn) return;
+    state.config.close_on_launch = btn.dataset.closeonlaunch === "true";
+    setSegActive(el("close-on-launch-seg"), "closeonlaunch", String(state.config.close_on_launch));
+    void saveConfig();
+  });
+  el("theme-swatches").addEventListener("click", (e) => {
+    const btn = (e.target as HTMLElement).closest<HTMLElement>("[data-theme-id]");
+    const preset = THEME_PRESETS.find((t) => t.id === btn?.dataset.themeId);
+    if (!preset) return;
+    applyThemeToCss({ ...state.uiTheme, theme_id: preset.id, accent_color: preset.accent });
+    void persistUiTheme();
+  });
+  const ram = el<HTMLInputElement>("set-max-ram");
+  ram.addEventListener("input", () => {
+    setRangeFill(ram);
+    el("val-max-ram").textContent = ram.value;
+  });
+  ram.addEventListener("change", () => {
+    const max = Number(ram.value);
+    state.config.max_ram_mb = max;
+    state.config.min_ram_mb = Math.min(state.config.min_ram_mb || 2048, Math.max(1024, Math.floor(max / 2)));
+    void saveConfig();
+  });
+  el<HTMLInputElement>("set-java-path").addEventListener("change", (e) => {
+    state.config.java_path = (e.target as HTMLInputElement).value.trim() || "java";
+    renderJava();
+    void saveConfig();
+  });
+  el("btn-browse-java").addEventListener("click", async () => {
+    try {
+      const picked = await invoke<string | null>("browse_java_binary");
+      if (!picked) return;
+      state.config.java_path = picked;
+      renderJava();
+      await saveConfig();
+    } catch (err) {
+      toast(tr("File picker unavailable", "Okno wyboru pliku niedostępne"), String(err), "error");
+    }
+  });
+  el("btn-detect-java").addEventListener("click", () => void detectJava());
+  el<HTMLTextAreaElement>("set-jvm-args").addEventListener("input", (e) => {
+    state.config.jvm_args = (e.target as HTMLTextAreaElement).value;
+    scheduleConfigSave(600);
+  });
+  const blur = el<HTMLInputElement>("set-blur-strength");
+  blur.addEventListener("input", () => applyThemeToCss({ ...state.uiTheme, blur_strength: Number(blur.value) }));
+  blur.addEventListener("change", () => void persistUiTheme());
+  el<HTMLInputElement>("set-dark-glass").addEventListener("change", (e) => {
+    applyThemeToCss({ ...state.uiTheme, dark_glass: (e.target as HTMLInputElement).checked });
+    void persistUiTheme();
+  });
+  el<HTMLInputElement>("set-ms-client-id").addEventListener("change", (e) => {
+    state.config.ms_client_id = (e.target as HTMLInputElement).value.trim() || null;
+    void saveConfig();
+  });
+  el("btn-clear-console").addEventListener("click", () => {
+    el("game-console-output").textContent = "";
+  });
+}
+
+// ==================== LIVE EVENTS ====================
+async function wireEvents(): Promise<void> {
   await listen<BridgeState>("bridge://state-changed", (ev) => {
     const b = ev.payload;
+    state.bridgeLastSync = Date.now();
     if (b.ui_theme) applyThemeToCss(b.ui_theme);
     if (b.cosmetics) {
       state.cosmetics = { ...state.cosmetics, ...b.cosmetics };
       skinStage.applyCosmetics(state.cosmetics);
-      renderCosmeticsView();
+      if (openOverlayId === "cosmetics") updateEquippedUi();
     }
-    void invoke<SocialData>("get_social_data").then((s) => {
-      state.social = s;
-      renderSocialDrawer();
-    });
+    renderBridgeStatus(true);
   });
 
   await listen<DownloadProgress>("download-progress", (ev) => {
     const p = ev.payload;
-    // Background tasks (optimization pack / mod installs) only drive the dock while nothing is running
+    if (p.stage === "modpack" && hub.packInstalling) {
+      setPackProgress(el("pack-progress-title").textContent || "", p.message, p.percent);
+      return;
+    }
     if (lastLaunchStatus.kind !== "running") {
       setLaunchStatus({ kind: "stage", stage: p.stage, percent: p.percent }, p.message);
     }
-    pushNotification(`${tr("Downloading", "Pobieranie")}: ${p.stage}`, p.message, p.percent, p.percent >= 100 ? "done" : "active", `dl-${p.stage}`);
+    toast(
+      downloadStageLabel(p.stage) ?? `${tr("Downloading", "Pobieranie")}: ${p.stage}`,
+      p.message,
+      p.percent >= 100 ? "done" : "active",
+      `dl-${p.stage}`,
+      p.percent
+    );
   });
 
+  const consoleOut = el("game-console-output");
   await listen<string>("game-log", (ev) => {
-    const out = el<HTMLElement>("game-console-output");
-    out.textContent += `${ev.payload}\n`;
-    out.scrollTop = out.scrollHeight;
+    let text = (consoleOut.textContent || "") + `${ev.payload}\n`;
+    // Keep the log bounded so a long session doesn't bloat the DOM
+    if (text.length > 200_000) text = text.slice(-150_000);
+    consoleOut.textContent = text;
+    consoleOut.scrollTop = consoleOut.scrollHeight;
   });
 
   await listen<GameStatusEvent>("game-status", (ev) => {
@@ -1775,30 +2074,49 @@ async function bootstrap(): Promise<void> {
     else if (s.status === "exited") setLaunchStatus({ kind: "exited", code: s.exit_code ?? null }, s.message);
     else if (s.status === "error") {
       setLaunchStatus({ kind: "error", detail: s.message }, s.message);
-      pushNotification(tr("Launch error", "Błąd uruchamiania"), s.message, 100, "error");
+      toast(tr("Launch error", "Błąd uruchamiania"), s.message, "error");
     }
-    if (s.status === "preparing" || s.status === "running") {
-      panoramaBg.setGameRunning(true);
-    }
+    if (s.status === "preparing" || s.status === "running") panoramaBg.setGameRunning(true);
     if (s.status === "exited" || s.status === "error") {
       panoramaBg.setGameRunning(false);
       state.isLaunching = false;
-      el<HTMLButtonElement>("btn-play").disabled = false;
     }
   });
+}
 
-  // Load initial state from Rust backend
-  const [cfg, profiles, javaList, accounts, cosmetics, presets, customCapes, cosmeticaCatalog, social, bridge] = await Promise.all([
+/**
+ * Live accent sync safety net: the Rust watcher emits bridge://state-changed on bridge.json writes,
+ * but some filesystems (atomic renames, network homes) can miss inotify events.
+ */
+function startAccentFallbackPoll(): void {
+  window.setInterval(() => {
+    if (document.hidden) return;
+    void invoke<BridgeState>("get_bridge_state")
+      .then((b) => {
+        if (b?.ui_theme && normalizeAccentHex(b.ui_theme.accent_color) !== lastAppliedAccent) applyThemeToCss(b.ui_theme);
+      })
+      .catch(() => {});
+  }, 3000);
+}
+
+// ==================== BOOTSTRAP ====================
+async function bootstrap(): Promise<void> {
+  skinStage = new SkinStageController(el("skin-stage"), el<HTMLCanvasElement>("skin-canvas"));
+  panoramaBg = new PanoramaBackgroundController(el<HTMLCanvasElement>("panorama-canvas"));
+  setupTooltips();
+  wireUi();
+  await wireEvents();
+
+  const [cfg, profiles, javaList, accounts, cosmetics, customCapes, catalog, bridge, memory] = await Promise.all([
     invoke<LauncherConfig>("get_config"),
     invoke<Profile[]>("get_profiles"),
-    invoke<JavaInstallation[]>("detect_java_installations"),
+    invoke<JavaInstallation[]>("detect_java_installations").catch(() => [] as JavaInstallation[]),
     invoke<MinecraftAccount[]>("get_accounts"),
     invoke<SelectedCosmetics>("get_cosmetics"),
-    invoke<CosmeticPreset[]>("get_cosmetic_presets"),
-    invoke<CustomCapeInfo[]>("list_custom_capes"),
-    invoke<CosmeticaCatalogItem[]>("cosmetica_get_catalog"),
-    invoke<SocialData>("get_social_data"),
-    invoke<BridgeState>("get_bridge_state"),
+    invoke<CustomCapeInfo[]>("list_custom_capes").catch(() => [] as CustomCapeInfo[]),
+    invoke<CosmeticaCatalogItem[]>("cosmetica_get_catalog").catch(() => [] as CosmeticaCatalogItem[]),
+    invoke<BridgeState>("get_bridge_state").catch(() => null),
+    invoke<SystemMemoryInfo>("get_system_memory").catch(() => null),
   ]);
 
   state.config = cfg;
@@ -1806,38 +2124,20 @@ async function bootstrap(): Promise<void> {
   state.javaInstalls = javaList;
   state.accounts = accounts;
   state.cosmetics = cosmetics;
-  state.cosmeticPresets = presets;
   state.customCapes = customCapes;
-  state.cosmeticaCatalog = cosmeticaCatalog;
+  state.cosmeticaCatalog = catalog;
+  state.memory = memory;
   skinStage.setCustomCapes(customCapes);
-  skinStage.setCosmeticaCatalog(cosmeticaCatalog);
-  state.social = social;
+  skinStage.setCosmeticaCatalog(catalog);
   if (bridge?.ui_theme) applyThemeToCss(bridge.ui_theme);
+  if (bridge) state.bridgeLastSync = Date.now();
   startAccentFallbackPoll();
 
-  applyLauncherLanguage(state.config.ui_language || "en_US");
+  applyLauncherLanguage(cfg.ui_language || "en_US");
   skinStage.applyCosmetics(state.cosmetics);
-  switchView("home");
-}
-
-/**
- * Live accent sync safety net: the Rust watcher emits bridge://state-changed on bridge.json writes,
- * but some editors/filesystems (atomic renames, network homes) can miss inotify events.
- * Re-check the accent every few seconds while the window is visible.
- */
-function startAccentFallbackPoll(): void {
-  window.setInterval(() => {
-    if (document.hidden) return;
-    void invoke<BridgeState>("get_bridge_state")
-      .then((b) => {
-        if (b?.ui_theme && normalizeAccentHex(b.ui_theme.accent_color) !== lastAppliedAccent) {
-          applyThemeToCss(b.ui_theme);
-        }
-      })
-      .catch(() => {});
-  }, 3000);
+  skinStage.syncToSlot(el("home-skin-slot"));
 }
 
 window.addEventListener("DOMContentLoaded", () => {
-  void bootstrap();
+  void bootstrap().catch((err) => toast(tr("Startup error", "Błąd startu launchera"), String(err), "error"));
 });

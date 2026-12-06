@@ -80,6 +80,9 @@ public final class MagneticModules {
 		COMBO_COUNTER("combo_counter", "Combo Counter", "Combo Counter",
 			"Counts consecutive hits landed without taking damage",
 			"Licznik kolejnych trafień bez otrzymania ciosu", Category.HUD, true, false, 124.0F, 44.0F),
+		REACH_DISPLAY("reach_display", "Reach Display", "Wskaźnik zasięgu",
+			"Exact hit distance from your eyes to the target's hitbox on every attack",
+			"Dokładny dystans ciosu od oczu do hitboxa celu przy każdym uderzeniu", Category.HUD, true, false, 124.0F, 70.0F),
 		CPS("cps", "CPS", "CPS",
 			"LMB/RMB click counter with live bar histogram",
 			"Licznik kliknięć LPM/PPM z wykresem słupkowym na żywo", Category.HUD, true, false, 12.0F, 150.0F),
@@ -428,7 +431,14 @@ public final class MagneticModules {
 		public boolean blockHighlightFill = true;
 		public boolean blockHighlightOutline = true;
 		public float blockHighlightLineWidth = 2.0F;
-		public boolean blockHighlightSmooth = true;
+		public boolean blockHighlightSmooth = true; // legacy (pre-Style); SMOOTH_GLIDE replaces it
+		public float blockHighlightOutlineOpacity = 1.0F;
+		public float blockHighlightFillOpacity = 0.27F;
+		public String blockHighlightStyle = "SMOOTH_GLIDE"; // STATIC, BREATHING, WAVE, SMOOTH_GLIDE, CORNER_BRACKETS
+		public boolean blockHighlightMigrated = false;
+		public float reachResetSeconds = 3.0F;
+		public int reachDecimals = 2;
+		public String reachResetMode = "ZERO"; // ZERO ("0.00 blocks"), DASH ("-")
 		public boolean dynamicLightsHeld = true;
 		public boolean dynamicLightsDrops = true;
 		public float dynamicLightsStrength = 1.0F;
@@ -756,6 +766,28 @@ public final class MagneticModules {
 		MagneticModules.sprintToggled = sprintToggled;
 	}
 
+	// ---- Reach Tracking ----
+	private static double lastReach = -1.0;
+	private static long lastReachMs = 0L;
+
+	/** Records an attack distance (eye → closest point of the target's hitbox, in blocks). */
+	public static void recordReach(double distance) {
+		lastReach = distance;
+		lastReachMs = System.currentTimeMillis();
+	}
+
+	/** Last measured reach, or -1 once the configured reset timeout has elapsed since the last hit. */
+	public static double getReach() {
+		if (lastReach < 0.0) {
+			return -1.0;
+		}
+		long timeoutMs = Math.round(net.minecraft.util.Mth.clamp(config().reachResetSeconds, 0.5F, 30.0F) * 1000.0F);
+		if (System.currentTimeMillis() - lastReachMs > timeoutMs) {
+			lastReach = -1.0;
+		}
+		return lastReach;
+	}
+
 	// ---- Combo & CPS Tracking ----
 	public static void recordAttackHit(int entityId) {
 		long now = System.currentTimeMillis();
@@ -886,6 +918,16 @@ public final class MagneticModules {
 				list.add(new ToggleDef(tr("Show Facing Direction", "Pokazuj kierunek patrzenia"), () -> cfg.positionShowDirection, v -> { cfg.positionShowDirection = v; save(); }));
 			}
 			case BOSS_BAR -> list.add(new ToggleDef(tr("Hide Boss Bar Background & Border", "Ukryj tło i ramkę paska Bossa"), () -> cfg.bossBarHideBackground, v -> { cfg.bossBarHideBackground = v; save(); }));
+			case REACH_DISPLAY -> {
+				list.add(new SliderDef(tr("Reset After", "Reset po"), 0.5F, 15.0F, 0.5F, " s",
+					() -> cfg.reachResetSeconds, v -> { cfg.reachResetSeconds = (float) v; save(); }));
+				list.add(new SliderDef(tr("Decimal Places", "Miejsca po przecinku"), 0.0F, 3.0F, 1.0F, "",
+					() -> cfg.reachDecimals, v -> { cfg.reachDecimals = (int) Math.round(v); save(); }));
+				list.add(new ChoiceDef(tr("When Reset", "Po resecie"),
+					List.of("ZERO", "DASH"),
+					List.of(tr("Show 0.00 blocks", "Pokaż 0.00 bloku"), tr("Show -", "Pokaż -")),
+					() -> cfg.reachResetMode, v -> { cfg.reachResetMode = v; save(); }));
+			}
 			case CPS -> list.add(new ToggleDef(tr("Live Mini Bar Chart", "Mini wykres słupkowy na żywo"), () -> cfg.cpsShowChart, v -> { cfg.cpsShowChart = v; save(); }));
 			case KEYSTROKES -> list.add(new ToggleDef(tr("LMB / RMB Row with CPS", "Rząd LPM / PPM z CPS"), () -> cfg.keystrokesShowMouse, v -> { cfg.keystrokesShowMouse = v; save(); }));
 			case CUSTOM_IMAGE -> {
@@ -934,11 +976,17 @@ public final class MagneticModules {
 				list.add(new ToggleDef(tr("Show Dropped Item Hitboxes", "Pokazuj hitboxy dropów"), () -> cfg.hitboxShowDrops, v -> { cfg.hitboxShowDrops = v; save(); }));
 			}
 			case BLOCK_HIGHLIGHT -> {
+				list.add(new ChoiceDef(tr("Style", "Styl"),
+					List.of("STATIC", "BREATHING", "WAVE", "SMOOTH_GLIDE", "CORNER_BRACKETS"),
+					List.of(tr("Static", "Statyczny"), tr("Breathing", "Oddychanie"), tr("Wave", "Fala"),
+						tr("Smooth Glide", "Płynny poślizg"), tr("Corner Brackets", "Narożniki")),
+					() -> cfg.blockHighlightStyle, v -> { cfg.blockHighlightStyle = v; save(); }));
 				list.add(new ColorDef(tr("Outline Color", "Kolor ramki"), () -> cfg.blockHighlightOutlineColor, c -> { cfg.blockHighlightOutlineColor = c; save(); }, false));
+				list.add(new SliderDef(tr("Outline Opacity", "Krycie ramki"), 0.0F, 100.0F, 1.0F, "%",
+					() -> cfg.blockHighlightOutlineOpacity * 100.0F, v -> { cfg.blockHighlightOutlineOpacity = (float) (v / 100.0); save(); }));
 				list.add(new ColorDef(tr("Fill Color", "Kolor wypełnienia"), () -> cfg.blockHighlightFillColor, c -> { cfg.blockHighlightFillColor = c; save(); }, false));
-				list.add(new ToggleDef(tr("Face Fill", "Wypełnienie ścianek"), () -> cfg.blockHighlightFill, v -> { cfg.blockHighlightFill = v; save(); }));
-				list.add(new ToggleDef(tr("Edge Outline", "Obrys krawędzi"), () -> cfg.blockHighlightOutline, v -> { cfg.blockHighlightOutline = v; save(); }));
-				list.add(new ToggleDef(tr("Smooth Interpolation (180 ms)", "Płynna interpolacja (180 ms)"), () -> cfg.blockHighlightSmooth, v -> { cfg.blockHighlightSmooth = v; save(); }));
+				list.add(new SliderDef(tr("Fill Opacity", "Krycie wypełnienia"), 0.0F, 100.0F, 1.0F, "%",
+					() -> cfg.blockHighlightFillOpacity * 100.0F, v -> { cfg.blockHighlightFillOpacity = (float) (v / 100.0); save(); }));
 				list.add(new SliderDef(tr("Line Thickness", "Grubość linii"), 1.0F, 5.0F, 0.25F, " px", () -> cfg.blockHighlightLineWidth, v -> { cfg.blockHighlightLineWidth = (float) v; save(); }));
 			}
 			case DYNAMIC_LIGHTS -> {

@@ -259,7 +259,7 @@ pub struct SyncOptimizationReport {
     pub magnetic_client_detected: bool,
 }
 
-fn resolve_profile(profile_id: Option<String>) -> Result<Profile, String> {
+pub(crate) fn resolve_profile(profile_id: Option<String>) -> Result<Profile, String> {
     if let Some(id) = profile_id {
         let profiles = load_profiles_sync()?;
         profiles
@@ -279,7 +279,7 @@ fn target_subdir_for_type(project_type: &str) -> &'static str {
     }
 }
 
-fn sanitize_filename(name: &str) -> Result<&str, String> {
+pub(crate) fn sanitize_filename(name: &str) -> Result<&str, String> {
     if name.is_empty() || name.contains('/') || name.contains('\\') || name.contains("..") {
         return Err("Invalid file name".to_string());
     }
@@ -816,6 +816,8 @@ pub async fn search_modrinth(
     sort: Option<String>,
     limit: Option<u32>,
     offset: Option<u32>,
+    categories: Option<Vec<String>>,
+    game_versions: Option<Vec<String>>,
 ) -> Result<ModrinthSearchResult, String> {
     let client = build_http_client()?;
 
@@ -843,14 +845,38 @@ pub async fn search_modrinth(
         }
     }
 
+    // OR-groups: any of the listed categories / game versions
+    let any_categories: Vec<String> = categories
+        .unwrap_or_default()
+        .into_iter()
+        .map(|c| c.trim().to_lowercase())
+        .filter(|c| !c.is_empty() && c != "all")
+        .map(|c| format!("categories:{}", c))
+        .collect();
+    if !any_categories.is_empty() {
+        facets.push(any_categories);
+    }
+    let any_versions: Vec<String> = game_versions
+        .unwrap_or_default()
+        .into_iter()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty() && v != "all")
+        .map(|v| format!("versions:{}", v))
+        .collect();
+    if !any_versions.is_empty() {
+        facets.push(any_versions);
+    }
+
     let index = match sort.as_deref() {
         Some("downloads") => "downloads",
         Some("updated") => "updated",
+        Some("newest") => "newest",
+        Some("follows") => "follows",
         _ => "relevance",
     };
 
     let facets_json = serde_json::to_string(&facets).map_err(|e| e.to_string())?;
-    let limit_str = limit.unwrap_or(20).to_string();
+    let limit_str = limit.unwrap_or(20).min(100).to_string();
     let offset_str = offset.unwrap_or(0).to_string();
 
     let resp = client
@@ -1028,7 +1054,7 @@ fn cas_adopt_downloaded_file(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn cas_dedup_copy(src: &Path, dest: &Path) -> Result<(), String> {
+pub(crate) fn cas_dedup_copy(src: &Path, dest: &Path) -> Result<(), String> {
     let meta = fs::metadata(src).map_err(|e| e.to_string())?;
     if !meta.is_file() || meta.len() < CAS_MIN_HARDLINK_BYTES {
         fs::copy(src, dest).map_err(|e| e.to_string())?;
@@ -1757,7 +1783,7 @@ fn list_mods_in_dir(mods_dir: &Path) -> Result<Vec<InstalledMod>, String> {
     Ok(mods)
 }
 
-fn list_mods_for_profile(profile: &Profile) -> Result<Vec<InstalledMod>, String> {
+pub(crate) fn list_mods_for_profile(profile: &Profile) -> Result<Vec<InstalledMod>, String> {
     if !is_split_26_1_2_profile(profile) {
         let mods_dir = PathBuf::from(&profile.game_dir).join("mods");
         return list_mods_in_dir(&mods_dir);
@@ -1776,7 +1802,7 @@ fn list_mods_for_profile(profile: &Profile) -> Result<Vec<InstalledMod>, String>
     Ok(combined)
 }
 
-fn find_mod_path_for_profile(profile: &Profile, safe_name: &str) -> Option<PathBuf> {
+pub(crate) fn find_mod_path_for_profile(profile: &Profile, safe_name: &str) -> Option<PathBuf> {
     let candidates = if is_split_26_1_2_profile(profile) {
         vec![
             split_common_dir(profile).join(safe_name),

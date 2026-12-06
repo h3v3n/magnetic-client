@@ -54,6 +54,7 @@ public final class HudWidgetRenderer {
 			case BLOCK_ABOVE -> new float[]{138.0F, 22.0F};
 			case BOSS_BAR -> ScoreboardAndBossHud.getBossBarSize();
 			case COMBO_COUNTER -> new float[]{76.0F, 22.0F};
+			case REACH_DISPLAY -> new float[]{104.0F, 22.0F};
 			case CPS -> new float[]{92.0F, cfg.cpsShowChart ? 38.0F : 22.0F};
 			case CUSTOM_IMAGE -> new float[]{Mth.clamp(cfg.customImageWidth, 32.0F, 240.0F), 56.0F};
 			case CUSTOM_TEXT -> new float[]{140.0F, 22.0F};
@@ -108,6 +109,9 @@ public final class HudWidgetRenderer {
 		}
 		if (MagneticModules.isEnabled(ModuleId.COMBO_COUNTER)) {
 			CombatAndWorldHudWidgets.renderComboCounter(graphics, regular, bold, sw, sh, globalAccent);
+		}
+		if (MagneticModules.isEnabled(ModuleId.REACH_DISPLAY)) {
+			CombatAndWorldHudWidgets.renderReachDisplay(graphics, regular, bold, sw, sh, globalAccent);
 		}
 		if (MagneticModules.isEnabled(ModuleId.CPS)) {
 			CombatAndWorldHudWidgets.renderCpsWidget(graphics, regular, bold, sw, sh, globalAccent);

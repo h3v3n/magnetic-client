@@ -16,8 +16,8 @@ import net.minecraft.util.Mth;
  *
  * <ul>
  *   <li>Glass card / pill background (radius 9–12 px), optional real-time blur (respects the per-widget
- *       blur toggle, the global "HUD Widget Background Blur" option and Iris shader packs), 1 px border,
- *       soft top highlight and a discreet accent tick — the same language as the title / options screens.</li>
+ *       blur toggle, the global "HUD Widget Background Blur" option and Iris shader packs) and a 1 px border –
+ *       a clean uniform surface without any top bar or accent strip.</li>
  *   <li>Typography: muted label + bright value (no legacy {@code [...]} brackets).</li>
  *   <li>Presence (fade + 0.94→1 scale pop) for dynamic widgets, glowing progress bars.</li>
  *   <li>Measured widget sizes for the HUD editor (hit boxes, snap guides).</li>
@@ -32,7 +32,6 @@ public final class HudGlass {
 	public static final int TINT_BLUR = 0x8608090D;
 	public static final int TINT_SOLID = 0xB208090E;
 	public static final int BORDER = 0x1FFFFFFF;
-	public static final int HIGHLIGHT = 0x2CFFFFFF;
 	public static final int LABEL = 0xFF8B8B96;
 	public static final int VALUE = MagneticTheme.TEXT_PRIMARY;
 	public static final int TRACK = 0x1CFFFFFF;
@@ -190,7 +189,7 @@ public final class HudGlass {
 	}
 
 	/**
-	 * Raw glass surface: blurred (frosted) or solid obsidian fill, 1 px border, top highlight and optional accent tick.
+	 * Raw glass surface: blurred (frosted) or solid obsidian fill with a 1 px border.
 	 */
 	public static void surface(GuiGraphicsExtractor graphics, float x, float y, float w, float h, float radius,
 							   int accent, int border, boolean blur, boolean accentTick) {
@@ -204,17 +203,7 @@ public final class HudGlass {
 		} else {
 			Render2D.drawRoundedPanel(graphics, x, y, w, h, r, a(TINT_SOLID), a(border));
 		}
-		// Soft top highlight (liquid glass rim light), fading towards the rounded corners
-		float hx = x + r * 0.7F;
-		float hw = w - r * 1.4F;
-		if (hw > 4.0F) {
-			float half = hw * 0.5F;
-			Render2D.fillGradientHorizontal(graphics, hx, y + 1.0F, half, 0.75F, 0x00FFFFFF, a(HIGHLIGHT));
-			Render2D.fillGradientHorizontal(graphics, hx + half, y + 1.0F, half, 0.75F, a(HIGHLIGHT), 0x00FFFFFF);
-		}
-		if (accentTick && w > r * 2.0F + 14.0F) {
-			Render2D.drawRoundedRect(graphics, x + r, y, 12.0F, 1.25F, 0.6F, a(Render2D.withAlpha(accent, 205)));
-		}
+		// Clean uniform glass: no top rim highlight bar and no accent strip (accentTick kept for API compatibility)
 	}
 
 	// ───────────────────────── Typography ─────────────────────────

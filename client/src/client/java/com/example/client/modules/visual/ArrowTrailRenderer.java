@@ -76,6 +76,9 @@ public final class ArrowTrailRenderer {
 
 	private static final Int2ObjectOpenHashMap<Trail> TRAILS = new Int2ObjectOpenHashMap<>();
 	private static final List<Impact> IMPACTS = new ArrayList<>();
+	/** Arrow ids that already spawned an impact wave for their current stick (dedupe hook + fallback). */
+	private static final it.unimi.dsi.fastutil.ints.IntOpenHashSet IMPACTED = new it.unimi.dsi.fastutil.ints.IntOpenHashSet();
+	private static int lastBaseColor = 0;
 	private static final Mesh MESH = new Mesh();
 
 	// Scratch buffers for the subdivided centre line
@@ -108,11 +111,6 @@ public final class ArrowTrailRenderer {
 		boolean seen;
 		/** Arrow is stuck and "Fade Out When Stuck" is off: keep the trail frozen in place. */
 		boolean frozen;
-		/** Last in-flight origin + velocity, used to ray-cast the impact face. */
-		boolean flying;
-		boolean impacted;
-		double lastX, lastY, lastZ;
-		double velX, velY, velZ;
 
 		void push(double px, double py, double pz, float time) {
 			if (this.count > 0) {
@@ -157,6 +155,7 @@ public final class ArrowTrailRenderer {
 		if (mc.level == null || mc.player == null) {
 			TRAILS.clear();
 			IMPACTS.clear();
+			IMPACTED.clear();
 			return;
 		}
 		boolean enabled = MagneticModules.isEnabled(ModuleId.ARROW_TRAILS);
@@ -178,6 +177,10 @@ public final class ArrowTrailRenderer {
 			? MagneticTheme.resolveAccentColor(LauncherBridge.getCachedState())
 			: cfg.arrowTrailsColor;
 		int baseColor = vibrant(accentRgb & 0xFFFFFF);
+		lastBaseColor = baseColor;
+		if (IMPACTED.size() > 1024) {
+			IMPACTED.clear(); // long-despawned arrows; live ones are re-armed by the next in-ground sample
+		}
 
 		for (Trail tr : TRAILS.values()) {
 			tr.seen = false;
@@ -210,24 +213,8 @@ public final class ArrowTrailRenderer {
 				if (!stuck) {
 					// Sample the arrow origin: that is the shaft axis of the vanilla model
 					tr.push(p.x, p.y, p.z, timeSec);
-					tr.flying = true;
-					tr.lastX = p.x;
-					tr.lastY = p.y;
-					tr.lastZ = p.z;
-					tr.velX = vel.x;
-					tr.velY = vel.y;
-					tr.velZ = vel.z;
-				} else {
-					if (tr.flying && !tr.impacted) {
-						tr.impacted = true;
-						if (cfg.arrowTrailsImpactWave) {
-							int rgb = cfg.arrowTrailsRainbow ? hsvToRgb((tr.hueSeed + timeSec * 0.35F) % 1.0F, 0.8F, 1.0F) : baseColor;
-							spawnImpact(mc, arrow, tr, p, rgb);
-						}
-					}
-					if (!cfg.arrowTrailsHideInGround) {
-						tr.frozen = true;
-					}
+				} else if (!cfg.arrowTrailsHideInGround) {
+					tr.frozen = true;
 				}
 			}
 		}
@@ -475,19 +462,76 @@ public final class ArrowTrailRenderer {
 
 	// ───────────────────────────── Impact waves ─────────────────────────────
 
-	private static void spawnImpact(Minecraft mc, AbstractArrow arrow, Trail tr, Vec3 stuckPos, int rgb) {
-		Vec3 vel = new Vec3(tr.velX, tr.velY, tr.velZ);
-		double vl = vel.length();
-		if (vl < 1.0E-4) {
+	/**
+	 * Impact entry point, called from {@code AbstractArrowImpactMixin} on the client tick thread:
+	 * <ul>
+	 *   <li>{@code hit != null}: vanilla {@code onHitBlock} fired – exact block, face and location;</li>
+	 *   <li>{@code hit == null}: fallback for a not-in-ground → in-ground transition the client did not simulate
+	 *       (fast arrows / server sync) – the face is resolved with a ray cast from {@code from} to {@code to}.</li>
+	 * </ul>
+	 * Each arrow fires at most once per stick ({@link #onArrowReleased} re-arms it if it gets knocked loose).
+	 */
+	public static void onArrowImpact(AbstractArrow arrow, BlockHitResult hit, Vec3 from, Vec3 to, Vec3 lastVel) {
+		Minecraft mc = Minecraft.getInstance();
+		if (mc.level == null || mc.player == null || arrow.level() != mc.level) {
 			return;
 		}
-		Vec3 dir = vel.scale(1.0 / vl);
-		Vec3 from = new Vec3(tr.lastX, tr.lastY, tr.lastZ).subtract(dir.scale(Math.max(0.5, vl)));
-		Vec3 to = stuckPos.add(dir.scale(0.8));
-		BlockHitResult hit = mc.level.clip(new ClipContext(from, to, ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, arrow));
+		var cfg = MagneticModules.config();
+		if (!MagneticModules.isEnabled(ModuleId.ARROW_TRAILS) || !cfg.arrowTrailsImpactWave) {
+			return;
+		}
+		if (cfg.arrowTrailsOnlyOwn && arrow.getOwner() != mc.player) {
+			return;
+		}
+		int id = arrow.getId();
+		if (IMPACTED.contains(id)) {
+			return;
+		}
 		if (hit == null || hit.getType() != HitResult.Type.BLOCK) {
+			hit = resolveHit(mc, arrow, from, to, lastVel);
+			if (hit == null) {
+				return;
+			}
+		}
+		if (hit.getLocation().distanceToSqr(mc.player.position()) > MAX_DIST_SQ) {
 			return;
 		}
+		IMPACTED.add(id);
+		Trail tr = TRAILS.get(id);
+		float hue = tr != null ? tr.hueSeed : (id * 0.618034F) % 1.0F;
+		int base = lastBaseColor != 0 ? lastBaseColor : vibrant((cfg.arrowTrailsSyncAccent
+			? MagneticTheme.resolveAccentColor(LauncherBridge.getCachedState()) : cfg.arrowTrailsColor) & 0xFFFFFF);
+		int rgb = cfg.arrowTrailsRainbow ? hsvToRgb((hue + timeSec * 0.35F) % 1.0F, 0.8F, 1.0F) : base;
+		addImpact(mc, hit, rgb);
+	}
+
+	/** The arrow left the ground (knocked loose / picked up): allow a new wave on its next impact. */
+	public static void onArrowReleased(int entityId) {
+		IMPACTED.remove(entityId);
+	}
+
+	public static void onArrowRemoved(int entityId) {
+		IMPACTED.remove(entityId);
+	}
+
+	private static BlockHitResult resolveHit(Minecraft mc, AbstractArrow arrow, Vec3 from, Vec3 to, Vec3 lastVel) {
+		Vec3 dir = to.subtract(from);
+		if (dir.lengthSqr() < 1.0E-6 && lastVel != null) {
+			dir = lastVel;
+		}
+		double len = dir.length();
+		if (len < 1.0E-5) {
+			return null;
+		}
+		Vec3 n = dir.scale(1.0 / len);
+		// Extend both ends: the stuck position can sit inside the block, and very fast arrows may skip the surface
+		Vec3 start = from.subtract(n.scale(0.6));
+		Vec3 end = to.add(n.scale(1.0));
+		BlockHitResult r = mc.level.clip(new ClipContext(start, end, ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, arrow));
+		return r != null && r.getType() == HitResult.Type.BLOCK ? r : null;
+	}
+
+	private static void addImpact(Minecraft mc, BlockHitResult hit, int rgb) {
 		BlockPos bp = hit.getBlockPos();
 		BlockState state = mc.level.getBlockState(bp);
 		AABB box;
